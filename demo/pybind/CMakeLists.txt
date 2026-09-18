@@ -1,18 +1,6 @@
-# pybind11 extension for ampcore_gui.py; skipped if pybind11 isn't installed
-
-# use the python3 on PATH so tkinter and the extension come from one interpreter
-if(NOT Python3_EXECUTABLE)
-    find_program(AMPCORE_PYTHON3 NAMES python3)
-    if(AMPCORE_PYTHON3)
-        set(Python3_EXECUTABLE ${AMPCORE_PYTHON3})
-    endif()
-endif()
-
-find_package(Python3 COMPONENTS Interpreter Development QUIET)
-find_package(pybind11 CONFIG QUIET)
-
+# pybind11 module shared by the python demos; skipped if pybind11 isn't installed
 if(NOT Python3_FOUND OR NOT pybind11_FOUND)
-    message(STATUS "gui_tk: skipping (need Python3 dev headers + pybind11)")
+    message(STATUS "pybind: skipping (need Python3 dev headers + pybind11)")
     return()
 endif()
 

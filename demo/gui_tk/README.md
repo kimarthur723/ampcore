@@ -2,7 +2,7 @@
 
 A fixed chain (gate, fuzz, tone stack, compressor, reverb) with a live fuzz
 toggle, a slider for every parameter and an output meter. `ampcore_gui.py`
-drives the engine through `bindings.cpp`, a pybind11 module.
+drives the engine through the pybind11 module in `demo/pybind/`.
 
 ```sh
 cmake -B build -G Ninja      # from the repo root
@@ -17,8 +17,8 @@ a file to have something to listen to.
 
 The module needs pybind11, the Python headers and tkinter (on Fedora:
 `dnf install python3-devel pybind11-devel python3-tkinter`) and is skipped if
-they are missing. It is built into this directory for the `python3` on `PATH`;
-pass `-DPython3_EXECUTABLE=...` to build for another interpreter.
+they are missing. It is built into `demo/pybind/` for the `python3` on
+`PATH`; pass `-DPython3_EXECUTABLE=...` to build for another interpreter.
 
 ## Why pybind11 and not the C API
 
@@ -30,7 +30,7 @@ and no create/destroy pair per node.
 ## Rules the GUI follows
 
 **Lifetime.** A live node or engine keeps its graph alive, and an engine keeps
-its input node alive (`py::keep_alive` in `bindings.cpp`). The graph does *not*
+its input node alive (`py::keep_alive` in `demo/pybind/bindings.cpp`). The graph does *not*
 keep its nodes alive. Dropping the last Python reference to a node that is
 still connected, or named in a queued command, destroys it while the audio
 thread may be using it. The app holds every node on `self` and stops the engine

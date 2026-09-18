@@ -15,9 +15,11 @@ import math
 import os
 import signal
 import sys
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pybind"))
 try:
     import ampcore
 except ImportError:

@@ -9,8 +9,8 @@ main
 # Debug symbols
 *.dSYM
 
-# Compiled pybind11 extension (built into demo/gui_tk/ by its CMakeLists.txt)
-demo/gui_tk/*.so
+# pybind11 extension, built into demo/pybind/
+demo/pybind/*.so
 __pycache__/
 *.py[cod]
 
