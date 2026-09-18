@@ -23,3 +23,9 @@ target_link_libraries(ampcore PRIVATE ampcore_core)
 set_target_properties(ampcore PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
+
+if(AMPCORE_BUILD_TESTS)
+    add_test(NAME pybind_smoke
+        COMMAND ${Python3_EXECUTABLE} -m unittest -v test_bindings
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+endif()

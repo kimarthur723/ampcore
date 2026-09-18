@@ -1,6 +1,7 @@
 // pybind11 bindings against the C++ module interfaces, not the C ABI (see README.md)
 // pybind11 headers must be included before any import — GCC 14 modules quirk
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 #include "miniaudio.h"
 
 import node_base;
@@ -43,16 +44,43 @@ PYBIND11_MODULE(ampcore, m)
         .def("set_parameter_value", &NodeBase::setParameterValue);
 
     // ── ProcessorGraph ──────────────────────────────────────────────────────
-    py::class_<ProcessorGraph>(m, "ProcessorGraph")
+    py::class_<ProcessorGraph> graph(m, "ProcessorGraph");
+    py::class_<ProcessorGraph::RegisteredNode>(graph, "RegisteredNode")
+        .def_readonly("id", &ProcessorGraph::RegisteredNode::id)
+        .def_readonly("type_name", &ProcessorGraph::RegisteredNode::typeName)
+        .def_readonly("node", &ProcessorGraph::RegisteredNode::node);
+    graph
         .def(py::init<ma_uint32>(), py::arg("channels"))
         .def("get_channels", &ProcessorGraph::getChannels)
+        // offline render: drains queued commands, then pulls frame_count frames
+        .def("read", [](ProcessorGraph& g, ma_uint32 frameCount) {
+            std::vector<float> out(frameCount * g.getChannels());
+            ma_uint32 n = g.read(out.data(), frameCount);
+            out.resize(n * g.getChannels());
+            return out;
+        }, py::arg("frame_count"))
         // immediate — before the engine starts
         .def("connect", &ProcessorGraph::connect, py::arg("from_node").none(false), py::arg("to_node").none(false))
         .def("connect_to_output", &ProcessorGraph::connectToOutput, py::arg("node").none(false))
         // queued — once the engine is running
         .def("post_connect", &ProcessorGraph::postConnect, py::arg("from_node").none(false), py::arg("to_node").none(false))
         .def("post_connect_to_output", &ProcessorGraph::postConnectToOutput, py::arg("node").none(false))
-        .def("post_disconnect", &ProcessorGraph::postDisconnect, py::arg("node").none(false));
+        .def("post_disconnect", &ProcessorGraph::postDisconnect, py::arg("node").none(false))
+        .def("post_remove", &ProcessorGraph::postRemove, py::arg("node").none(false))
+        .def("has_pending_commands", &ProcessorGraph::hasPendingCommands)
+        .def("collect_garbage", [](ProcessorGraph& g) {
+            std::vector<NodeBase*> removed;
+            g.collectGarbage([&](NodeBase* n) { removed.push_back(n); });
+            return removed;
+        }, py::return_value_policy::reference)
+        // registry
+        .def("register_node", py::overload_cast<const std::string&, NodeBase*>(&ProcessorGraph::registerNode),
+             py::arg("type_name"), py::arg("node").none(false))
+        .def("unregister_node", py::overload_cast<NodeBase*>(&ProcessorGraph::unregisterNode), py::arg("node").none(false))
+        .def("find_node_id", &ProcessorGraph::findNodeId, py::arg("node").none(false))
+        .def("get_registered_nodes", &ProcessorGraph::getRegisteredNodes,
+             py::return_value_policy::reference_internal)
+        .def("serialize_to_json", &ProcessorGraph::serializeToJson);
 
     // ── AudioEngine ─────────────────────────────────────────────────────────
     // keep_alive<1, 2>: the graph must outlive the engine
@@ -66,6 +94,7 @@ PYBIND11_MODULE(ampcore, m)
         .def("stop", &AudioEngine::stop, py::call_guard<py::gil_scoped_release>())
         .def("is_started", &AudioEngine::isStarted)
         .def("get_sample_rate", &AudioEngine::getSampleRate)
+        .def("get_capture_channels", &AudioEngine::getCaptureChannels)
         // keep_alive<1, 2>: the input node must outlive the engine
         .def("set_input_node", &AudioEngine::setInputNode, py::arg("node"),
              py::keep_alive<1, 2>());

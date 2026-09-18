@@ -53,4 +53,6 @@ without parameters report a count of zero.
 
 ## Not bound
 
-Presets: `serializeToJson` and `loadFromJson`.
+`loadFromJson`: it destroys nodes through a C++ callback, which can't be
+reconciled with Python owning them. Save with `serialize_to_json` and rebuild
+the graph from `json.loads` instead.
