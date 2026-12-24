@@ -117,3 +117,7 @@ for (int i = 0; i < count; i++) {
 ampcore_preset_save(graph, "my_preset.json");
 ampcore_preset_load(graph, "my_preset.json", 44100);
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Bundled [miniaudio](https://miniaud.io/) is public domain / MIT-0.
