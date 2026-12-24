@@ -1,9 +1,11 @@
 module;
-#include <string>
-#include <vector>
-#include <utility>
-#include <fstream>
+#include <charconv>
+#include <locale>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 export module preset;
 
@@ -78,6 +80,7 @@ float parseNumberOrOutput(const std::string& json, size_t& pos, bool& isOutput)
 {
     skipWhitespace(json, pos);
     isOutput = false;
+    if (pos >= json.size()) throw std::invalid_argument("preset ends early");
     if (pos < json.size() && json[pos] == '"')
     {
         std::string s = parseString(json, pos);
@@ -97,14 +100,27 @@ float parseNumberOrOutput(const std::string& json, size_t& pos, bool& isOutput)
         if (pos < json.size() && (json[pos] == '-' || json[pos] == '+')) ++pos;
         while (pos < json.size() && (json[pos] >= '0' && json[pos] <= '9')) ++pos;
     }
-    std::string numStr = json.substr(start, pos - start);
-    return std::stof(numStr);
+    // from_chars: stof would follow the process locale. It takes no leading '+'.
+    if (json[start] == '+') ++start;
+    float value = 0.0f;
+    auto [end, ec] = std::from_chars(json.data() + start, json.data() + pos, value);
+    if (ec != std::errc{} || end != json.data() + pos)
+        throw std::invalid_argument("bad number in preset");
+    return value;
 }
 
 float parseNumber(const std::string& json, size_t& pos)
 {
     bool dummy;
     return parseNumberOrOutput(json, pos, dummy);
+}
+
+// shortest form that reads back as the same float, in any locale
+std::string formatFloat(float value)
+{
+    char buf[32];
+    auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+    return ec == std::errc{} ? std::string(buf, end) : "0";
 }
 
 int parseInt(const std::string& json, size_t& pos)
@@ -125,6 +141,7 @@ export std::string serializePreset(const std::vector<PresetNode>& nodes,
                                    const std::vector<PresetConnection>& connections)
 {
     std::ostringstream out;
+    out.imbue(std::locale::classic()); // no digit grouping in the ids
     out << "{\n  \"nodes\": [\n";
 
     for (size_t i = 0; i < nodes.size(); ++i)
@@ -140,7 +157,7 @@ export std::string serializePreset(const std::vector<PresetNode>& nodes,
             {
                 if (j > 0) out << ", ";
                 out << "\"" << escapeJson(n.params[j].first) << "\": "
-                    << n.params[j].second;
+                    << formatFloat(n.params[j].second);
             }
             out << " }";
         }
@@ -171,9 +188,9 @@ export std::string serializePreset(const std::vector<PresetNode>& nodes,
 
 // ── deserialization ─────────────────────────────────────────────────────────
 
-export bool parsePreset(const std::string& json,
-                        std::vector<PresetNode>& outNodes,
-                        std::vector<PresetConnection>& outConnections)
+static bool parseDocument(const std::string& json,
+                          std::vector<PresetNode>& outNodes,
+                          std::vector<PresetConnection>& outConnections)
 {
     outNodes.clear();
     outConnections.clear();
@@ -182,10 +199,11 @@ export bool parsePreset(const std::string& json,
     if (!expect(json, pos, '{')) return false;
 
     // Parse top-level keys
-    while (pos < json.size())
+    for (;;)
     {
         skipWhitespace(json, pos);
-        if (pos < json.size() && json[pos] == '}') { ++pos; break; }
+        if (pos >= json.size()) return false;
+        if (json[pos] == '}') { ++pos; break; }
 
         // skip comma between top-level entries
         if (json[pos] == ',') { ++pos; continue; }
@@ -196,18 +214,20 @@ export bool parsePreset(const std::string& json,
         if (key == "nodes")
         {
             if (!expect(json, pos, '[')) return false;
-            while (pos < json.size())
+            for (;;)
             {
                 skipWhitespace(json, pos);
+                if (pos >= json.size()) return false;
                 if (json[pos] == ']') { ++pos; break; }
                 if (json[pos] == ',') { ++pos; continue; }
 
                 // parse node object
                 if (!expect(json, pos, '{')) return false;
                 PresetNode node{};
-                while (pos < json.size())
+                for (;;)
                 {
                     skipWhitespace(json, pos);
+                    if (pos >= json.size()) return false;
                     if (json[pos] == '}') { ++pos; break; }
                     if (json[pos] == ',') { ++pos; continue; }
 
@@ -221,9 +241,10 @@ export bool parsePreset(const std::string& json,
                     else if (nkey == "params")
                     {
                         if (!expect(json, pos, '{')) return false;
-                        while (pos < json.size())
+                        for (;;)
                         {
                             skipWhitespace(json, pos);
+                            if (pos >= json.size()) return false;
                             if (json[pos] == '}') { ++pos; break; }
                             if (json[pos] == ',') { ++pos; continue; }
                             std::string pname = parseString(json, pos);
@@ -239,9 +260,10 @@ export bool parsePreset(const std::string& json,
         else if (key == "connections")
         {
             if (!expect(json, pos, '[')) return false;
-            while (pos < json.size())
+            for (;;)
             {
                 skipWhitespace(json, pos);
+                if (pos >= json.size()) return false;
                 if (json[pos] == ']') { ++pos; break; }
                 if (json[pos] == ',') { ++pos; continue; }
 
@@ -249,9 +271,10 @@ export bool parsePreset(const std::string& json,
                 PresetConnection conn{};
                 conn.to = -1;
                 conn.toOutput = false;
-                while (pos < json.size())
+                for (;;)
                 {
                     skipWhitespace(json, pos);
+                    if (pos >= json.size()) return false;
                     if (json[pos] == '}') { ++pos; break; }
                     if (json[pos] == ',') { ++pos; continue; }
 
@@ -283,21 +306,14 @@ export bool parsePreset(const std::string& json,
     return true;
 }
 
-// ── file I/O ────────────────────────────────────────────────────────────────
-
-export bool savePresetToFile(const std::string& path, const std::string& json)
+// false on anything malformed, including a file that was cut short
+export bool parsePreset(const std::string& json,
+                        std::vector<PresetNode>& outNodes,
+                        std::vector<PresetConnection>& outConnections)
 {
-    std::ofstream f(path, std::ios::out | std::ios::trunc);
-    if (!f.is_open()) return false;
-    f << json;
-    return f.good();
-}
-
-export std::string loadPresetFromFile(const std::string& path)
-{
-    std::ifstream f(path);
-    if (!f.is_open()) return {};
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+    try {
+        return parseDocument(json, outNodes, outConnections);
+    } catch (const std::logic_error&) { // not a number, or out of range
+        return false;
+    }
 }

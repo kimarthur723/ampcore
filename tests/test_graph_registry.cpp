@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 
+#include <limits>
+#include <locale>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,6 +11,7 @@ import node_base;
 import processor_graph;
 import fuzz;
 import primitives;
+import delay;
 import audio_input_node;
 
 namespace {
@@ -18,6 +21,7 @@ NodeBase* factory(const std::string& type, ProcessorGraph& graph, void*)
     if (type == "Fuzz") return new Fuzz(graph, 1);
     if (type == "Gain") return new Gain(graph, 1);
     if (type == "Biquad") return new Biquad(graph, 1, 44100);
+    if (type == "Delay") return new Delay(graph, 1, 44100);
     if (type == "AudioInput") return new AudioInputNode(graph, 1);
     return nullptr;
 }
@@ -236,6 +240,22 @@ TEST_CASE("every accepted removal is collected", "[registry]")
     REQUIRE(graph.collectOne() == nodes[99].get());
 }
 
+TEST_CASE("a preset cut short is rejected without side effects", "[preset]")
+{
+    ProcessorGraph graph(1);
+    Fuzz fuzz(graph, 1);
+    Gain gain(graph, 1);
+    graph.registerNode("Fuzz", &fuzz);
+    graph.registerNode("Gain", &gain);
+    graph.connect(&fuzz, &gain);
+    graph.connectToOutput(&gain);
+
+    std::string json = graph.serializeToJson();
+    for (std::size_t len = 0; len < json.size(); ++len)
+        REQUIRE_FALSE(graph.loadFromJson(json.substr(0, len), factory, destroy));
+    REQUIRE(graph.serializeToJson() == json);
+}
+
 TEST_CASE("a preset with an impossible edge is rejected", "[preset]")
 {
     ProcessorGraph graph(1);
@@ -244,6 +264,38 @@ TEST_CASE("a preset with an impossible edge is rejected", "[preset]")
     REQUIRE_FALSE(graph.loadFromJson(
         R"({"nodes":[{"id":1,"type":"Gain"}],"connections":[{"from":1,"to":1}]})", factory, destroy));
     REQUIRE(graph.findNodeId(&keep) != -1);
+}
+
+TEST_CASE("presets keep exact values in any locale", "[preset]")
+{
+    struct Comma : std::numpunct<char>
+    {
+        char do_decimal_point() const override { return ','; }
+        char do_thousands_sep() const override { return '.'; }
+        std::string do_grouping() const override { return "\\3"; }
+    };
+    struct Restore
+    {
+        std::locale old = std::locale::global(std::locale(std::locale::classic(), new Comma));
+        ~Restore() { std::locale::global(old); }
+    } restore;
+
+    ProcessorGraph src(1);
+    Biquad bq(src, 1, 44100, Biquad::Mode::LowPass, 12345.678f, 0.1f);
+    Delay delay(src, 1, 44100, 0.3f);
+    src.registerNode(12345, "Biquad", &bq);
+    src.registerNode("Delay", &delay);
+    bq.setDbGain(std::numeric_limits<float>::infinity()); // saved as the default
+
+    ProcessorGraph dst(1);
+    REQUIRE(dst.loadFromJson(src.serializeToJson(), factory, destroy));
+    const auto nodes = dst.getRegisteredNodes();
+    REQUIRE(nodes[0].id == 12345);
+    REQUIRE(nodes[0].node->getParameterValue(0) == 12345.678f);
+    REQUIRE(nodes[0].node->getParameterValue(1) == 0.1f);
+    REQUIRE(nodes[0].node->getParameterValue(2) == 0.0f);
+    REQUIRE(nodes[1].node->getParameterValue(2) == 0.3f);
+    for (const auto& rn : nodes) destroy(rn.node, nullptr);
 }
 
 TEST_CASE("loading a preset keeps the live audio input", "[preset]")
