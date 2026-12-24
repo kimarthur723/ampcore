@@ -96,14 +96,17 @@ class Board:
         self.slots[index].bypassed = on
         self._rewire(old)
 
-    def set_source(self, node):
-        """Swap the source. The caller keeps both nodes alive."""
-        if node is self.source:
-            return
+    def set_source(self, node, discard=None):
+        """Swap the source. The caller keeps every source alive, except one passed
+        as discard: that is removed from the graph, and the board holds on to it
+        until the audio thread is done with it."""
         old = self.chain()
-        self._unplugged.append(self.source)
-        self._unplugged = [n for n in self._unplugged if n is not node]
+        if node is not self.source:
+            self._unplugged.append(self.source)
+        self._unplugged = [n for n in self._unplugged if n is not node and n is not discard]
         self.source = node
+        if discard is not None:
+            self._detaching.append(discard)
         self._rewire(old)
 
     def to_json(self):

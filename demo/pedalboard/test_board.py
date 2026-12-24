@@ -232,6 +232,18 @@ class BoardTest(unittest.TestCase):
         self.board.resync()
         self.assertEqual(self.edges(), [("Fuzz", "Sink"), ("Source", "Fuzz")])
 
+    def test_discarded_sources_are_released(self):
+        self.board.insert(0, "Fuzz")
+        first, second = (ampcore.Gain(self.graph, 1) for _ in range(2))
+        self.board.set_source(first)
+        self.board.set_source(second, discard=first)  # in use
+        self.board.set_source(self.src)
+        self.board.set_source(self.src, discard=second)  # not in use
+        self.assertEqual(self.board._removed, [first, second])
+        self.assertEqual(self.edges(), [("Fuzz", "Sink"), ("Source", "Fuzz")])
+        self.board.collect()
+        self.assertEqual(self.board._removed, [])
+
     def test_queue_full_raises_and_resync_recovers(self):
         while self.graph.post_connect(self.src, self.sink):
             pass
