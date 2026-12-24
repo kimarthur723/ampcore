@@ -1,6 +1,10 @@
 module;
 #include "miniaudio.h"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 export module delay;
@@ -9,24 +13,30 @@ import node_base;
 import processor_graph;
 import effect_node;
 
+// The buffer holds this much unless the node is created with a longer delay.
+inline constexpr float kMaxDelaySeconds = 2.0f;
+
 export class Delay : public EffectNode
 {
 public:
+    // throws std::invalid_argument on a zero sample rate or an unusable delay
     Delay(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sampleRate,
           float delaySeconds = 0.5f, float feedback = 0.4f, float mix = 0.5f);
 
     void setFeedback(float feedback) { feedback_.store(feedback, std::memory_order_relaxed); }
     void setMix(float mix) { mix_.store(mix, std::memory_order_relaxed); }
+    void setTime(float seconds) { time_.store(seconds, std::memory_order_relaxed); }
 
     void process(float* pOutput, const float* pInput,
                  ma_uint32 frameCount) override;
 
-    int getParameterCount() const override { return 2; }
+    int getParameterCount() const override { return 3; }
     ParameterInfo getParameterInfo(int index) const override
     {
         switch (index) {
             case 0: return {"feedback", 0.0f, 1.0f, 0.4f, ""};
             case 1: return {"mix", 0.0f, 1.0f, 0.5f, ""};
+            case 2: return {"time", 0.001f, maxSeconds_, 0.5f, "s"};
             default: return {"", 0, 0, 0, ""};
         }
     }
@@ -35,6 +45,7 @@ public:
         switch (index) {
             case 0: return feedback_.load(std::memory_order_relaxed);
             case 1: return mix_.load(std::memory_order_relaxed);
+            case 2: return time_.load(std::memory_order_relaxed);
             default: return 0.0f;
         }
     }
@@ -43,45 +54,76 @@ public:
         switch (index) {
             case 0: feedback_.store(value, std::memory_order_relaxed); break;
             case 1: mix_.store(value, std::memory_order_relaxed); break;
+            case 2: time_.store(value, std::memory_order_relaxed); break;
             default: break;
         }
     }
 
 private:
-    std::vector<float> buffer_;
-    ma_uint32 writePos_;
-    ma_uint32 delaySamples_;
+    static ma_uint32 capacityFrames(float maxSeconds, ma_uint32 sampleRate, ma_uint32 channels);
+    ma_uint32 delayFrames() const;
+
     ma_uint32 channels_;
+    ma_uint32 sampleRate_;
+    float maxSeconds_;
+    ma_uint32 capacityFrames_;
+    std::vector<float> buffer_; // ring of capacityFrames_ interleaved frames
+    ma_uint32 writePos_ = 0;
+    std::atomic<float> time_;
     std::atomic<float> feedback_;
     std::atomic<float> mix_;
 };
 
+ma_uint32 Delay::capacityFrames(float maxSeconds, ma_uint32 sampleRate, ma_uint32 channels)
+{
+    double frames = std::ceil(static_cast<double>(maxSeconds) * sampleRate);
+    // half the range, so positions in the ring can be added without wrapping
+    double limit = std::numeric_limits<ma_uint32>::max() / 2;
+    if (sampleRate == 0 || !(frames >= 1.0) || !(frames * channels <= limit))
+        throw std::invalid_argument("Delay: unusable delay time or sample rate");
+    return static_cast<ma_uint32>(frames);
+}
+
 Delay::Delay(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sampleRate,
              float delaySeconds, float feedback, float mix)
     : EffectNode(graph, channels)
-    , writePos_(0)
-    , delaySamples_(static_cast<ma_uint32>(delaySeconds * sampleRate) * channels)
     , channels_(channels)
+    , sampleRate_(sampleRate)
+    , maxSeconds_(std::max(kMaxDelaySeconds, delaySeconds))
+    , capacityFrames_(capacityFrames(maxSeconds_, sampleRate, channels))
+    , buffer_(static_cast<std::size_t>(capacityFrames_) * channels, 0.0f)
+    , time_(delaySeconds)
     , feedback_(feedback)
     , mix_(mix)
 {
-    buffer_.resize(delaySamples_, 0.0f);
+    if (!(delaySeconds >= 0.0f))
+        throw std::invalid_argument("Delay: delay time must not be negative");
+}
+
+// at least one frame; NaN and negative times end up there too
+ma_uint32 Delay::delayFrames() const
+{
+    double frames = static_cast<double>(time_.load(std::memory_order_relaxed)) * sampleRate_ + 0.5;
+    if (!(frames >= 1.0)) return 1;
+    return static_cast<ma_uint32>(std::min(frames, static_cast<double>(capacityFrames_)));
 }
 
 void Delay::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
 {
     ma_uint32 bufferSize = static_cast<ma_uint32>(buffer_.size());
+    ma_uint32 readPos = writePos_ + bufferSize - delayFrames() * channels_;
+    if (readPos >= bufferSize) readPos -= bufferSize;
     float feedback = feedback_.load(std::memory_order_relaxed);
     float mix = mix_.load(std::memory_order_relaxed);
 
     for (ma_uint32 i = 0; i < frameCount * channels_; ++i)
     {
-        ma_uint32 readPos = (writePos_ + bufferSize - delaySamples_) % bufferSize;
-
+        // read before write: at full length both positions are the same
         float delayed = buffer_[readPos];
         buffer_[writePos_] = pInput[i] + delayed * feedback;
         pOutput[i] = pInput[i] * (1.0f - mix) + delayed * mix;
 
-        writePos_ = (writePos_ + 1) % bufferSize;
+        if (++readPos == bufferSize) readPos = 0;
+        if (++writePos_ == bufferSize) writePos_ = 0;
     }
 }

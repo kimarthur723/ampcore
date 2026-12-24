@@ -1,5 +1,6 @@
 module;
 #include "miniaudio.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <vector>
@@ -130,7 +131,7 @@ public:
             case 0: setFreq(value); break;
             case 1: setQ(value); break;
             case 2: setDbGain(value); break;
-            case 3: setMode(static_cast<Mode>(static_cast<int>(value))); break;
+            case 3: setMode(static_cast<Mode>(value >= 0.0f ? static_cast<int>(std::min(value, 6.0f)) : 0)); break;
             default: break;
         }
     }
@@ -160,7 +161,19 @@ void Biquad::recalcCoeffs()
     float freq   = freq_.load(std::memory_order_relaxed);
     float q      = q_.load(std::memory_order_relaxed);
     float dbGain = dbGain_.load(std::memory_order_relaxed);
-    int   mode   = mode_.load(std::memory_order_relaxed);
+    int   mode   = std::clamp(mode_.load(std::memory_order_relaxed), 0, 6);
+
+    // The filter is only stable below Nyquist and for q > 0. Clamp what is used,
+    // not what is stored, so parameters and presets keep the value that was set.
+    if (!std::isfinite(freq))   freq = 1000.0f;
+    if (!std::isfinite(q))      q = 0.707f;
+    if (!std::isfinite(dbGain)) dbGain = 0.0f;
+    freq   = std::clamp(freq, 10.0f, std::max(10.0f, 0.49f * static_cast<float>(sampleRate_)));
+    q      = std::max(q, 0.01f);
+    dbGain = std::clamp(dbGain, -120.0f, 120.0f);
+
+    // the shelves use q as a slope, which is only defined up to 1
+    float slope = std::min(q, 1.0f);
 
     float w0    = 2.0f * pi * freq / static_cast<float>(sampleRate_);
     float cosw0 = std::cos(w0);
@@ -214,8 +227,7 @@ void Biquad::recalcCoeffs()
             a2 =  1.0f - alpha / A;
             break;
         case Mode::LowShelf: {
-            float inner = (A + 1.0f / A) * (1.0f / q - 1.0f) + 2.0f;
-            float alphaS = sinw0 * 0.5f * std::sqrt(std::max(0.0f, inner));
+            float alphaS = sinw0 * 0.5f * std::sqrt((A + 1.0f / A) * (1.0f / slope - 1.0f) + 2.0f);
             b0 =    A * ((A+1) - (A-1)*cosw0 + 2*sqA*alphaS);
             b1 = 2*A * ((A-1) - (A+1)*cosw0);
             b2 =    A * ((A+1) - (A-1)*cosw0 - 2*sqA*alphaS);
@@ -225,8 +237,7 @@ void Biquad::recalcCoeffs()
             break;
         }
         case Mode::HighShelf: {
-            float inner = (A + 1.0f / A) * (1.0f / q - 1.0f) + 2.0f;
-            float alphaS = sinw0 * 0.5f * std::sqrt(std::max(0.0f, inner));
+            float alphaS = sinw0 * 0.5f * std::sqrt((A + 1.0f / A) * (1.0f / slope - 1.0f) + 2.0f);
             b0 =    A * ((A+1) + (A-1)*cosw0 + 2*sqA*alphaS);
             b1 = -2*A * ((A-1) + (A+1)*cosw0);
             b2 =    A * ((A+1) + (A-1)*cosw0 - 2*sqA*alphaS);
@@ -265,6 +276,9 @@ void Biquad::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
             x2 = x1; x1 = x;
             y2 = y1; y1 = y;
         }
+
+        // a bad input sample must not stick in the feedback path for good
+        if (!std::isfinite(x1 + x2 + y1 + y2)) x1 = x2 = y1 = y2 = 0.0f;
 
         state_[ch * 4 + 0] = x1;
         state_[ch * 4 + 1] = x2;

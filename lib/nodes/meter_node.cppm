@@ -1,16 +1,18 @@
 module;
 #include "miniaudio.h"
-#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 export module meter_node;
 
 import processor_graph;
 import effect_node;
 
-inline constexpr ma_uint32 kMaxMeterChannels = 8;
+// Readings cover at least this many frames. Low notes need it for a steady RMS,
+// and a poll would otherwise only ever see the last chunk of a block.
+inline constexpr ma_uint32 kMeterWindow = 1024;
 
 export class MeterNode : public EffectNode
 {
@@ -31,17 +33,23 @@ public:
 
 private:
     ma_uint32 channels_;
-    std::array<std::atomic<float>, kMaxMeterChannels> rms_{};
-    std::array<std::atomic<float>, kMaxMeterChannels> peak_{};
+    std::vector<std::atomic<float>> rms_;
+    std::vector<std::atomic<float>> peak_;
+
+    // current window, audio thread only
+    ma_uint32 windowFrames_ = 0;
+    std::vector<float> sumSquares_;
+    std::vector<float> maxAbs_;
 };
 
 MeterNode::MeterNode(ProcessorGraph& graph, ma_uint32 channels)
-    : EffectNode(graph, channels), channels_(channels)
+    : EffectNode(graph, channels)
+    , channels_(channels)
+    , rms_(channels)
+    , peak_(channels)
+    , sumSquares_(channels, 0.0f)
+    , maxAbs_(channels, 0.0f)
 {
-    for (ma_uint32 ch = 0; ch < kMaxMeterChannels; ++ch) {
-        rms_[ch].store(0.0f, std::memory_order_relaxed);
-        peak_[ch].store(0.0f, std::memory_order_relaxed);
-    }
 }
 
 void MeterNode::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
@@ -54,8 +62,8 @@ void MeterNode::process(float* pOutput, const float* pInput, ma_uint32 frameCoun
 
     for (ma_uint32 ch = 0; ch < channels_; ++ch)
     {
-        float sumSquares = 0.0f;
-        float maxAbs = 0.0f;
+        float sumSquares = sumSquares_[ch];
+        float maxAbs = maxAbs_[ch];
 
         for (ma_uint32 f = 0; f < frameCount; ++f)
         {
@@ -66,8 +74,20 @@ void MeterNode::process(float* pOutput, const float* pInput, ma_uint32 frameCoun
                 maxAbs = a;
         }
 
-        rms_[ch].store(std::sqrt(sumSquares / static_cast<float>(frameCount)),
-                       std::memory_order_relaxed);
-        peak_[ch].store(maxAbs, std::memory_order_relaxed);
+        sumSquares_[ch] = sumSquares;
+        maxAbs_[ch] = maxAbs;
     }
+
+    windowFrames_ += frameCount;
+    if (windowFrames_ < kMeterWindow) return;
+
+    for (ma_uint32 ch = 0; ch < channels_; ++ch)
+    {
+        rms_[ch].store(std::sqrt(sumSquares_[ch] / static_cast<float>(windowFrames_)),
+                       std::memory_order_relaxed);
+        peak_[ch].store(maxAbs_[ch], std::memory_order_relaxed);
+        sumSquares_[ch] = 0.0f;
+        maxAbs_[ch] = 0.0f;
+    }
+    windowFrames_ = 0;
 }

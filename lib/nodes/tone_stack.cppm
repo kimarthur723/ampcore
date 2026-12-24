@@ -207,6 +207,9 @@ void ToneStack::process(float* pOutput, const float* pInput, ma_uint32 frameCoun
                 y2 = y1; y1 = y;
             }
 
+            // a bad input sample must not stick in the feedback path for good
+            if (!std::isfinite(x1 + x2 + y1 + y2)) x1 = x2 = y1 = y2 = 0.0f;
+
             state_[stateBase + 0] = x1;
             state_[stateBase + 1] = x2;
             state_[stateBase + 2] = y1;

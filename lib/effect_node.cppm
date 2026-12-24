@@ -30,7 +30,9 @@ static ma_node_vtable effectVTable = {
     nullptr,
     1,
     1,
-    0
+    // keep processing (silence) with nothing attached, so tails ring out and
+    // meters fall instead of freezing
+    MA_NODE_FLAG_CONTINUOUS_PROCESSING
 };
 
 EffectNode::EffectNode(ProcessorGraph& graph, ma_uint32 channels)
