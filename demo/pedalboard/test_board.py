@@ -1,10 +1,11 @@
 import json
+import math
 import unittest
 from unittest import mock
 
 import ampcore
 
-from board import Board, QueueFull
+from board import MAX_SLOTS, Board, PresetError, QueueFull
 from make_riff import ensure
 
 SR = 44100
@@ -125,6 +126,111 @@ class BoardTest(unittest.TestCase):
         wet = render(self.graph, self.src)
         self.assertGreater(max(map(abs, wet)), 0.01)
         self.assertNotEqual(wet, dry)
+
+    def pedals(self):
+        return [(s.type_name, s.bypassed) for s in self.board.slots]
+
+    def test_preset_round_trip(self):
+        for i, name in enumerate(("Fuzz", "Delay", "Biquad", "Cabinet", "Meter")):
+            self.board.insert(i, name)
+        self.board.slots[0].node.set_parameter_value(0, 12.345)
+        self.board.bypass(1)
+        self.board.bypass(4)
+        self.board.move(2, 0)
+        self.graph.read(8)
+        text, pedals, edges = self.board.to_json(), self.pedals(), self.edges()
+
+        self.board.load_json('{"nodes": [], "connections": []}')
+        self.assertEqual(self.edges(), [("Source", "Sink")])
+        self.board.load_json(text)
+        self.assertEqual(self.pedals(), pedals)
+        self.assertEqual(self.edges(), edges)
+        self.assertEqual(self.board.to_json(), text)
+        self.board.collect()
+        self.assertEqual(self.board._removed, [])
+
+    def test_a_preset_from_another_program(self):
+        # out of order, with an audio input, a value out of range and an extra one
+        self.board.load_json("""{"nodes": [
+            {"id": 7, "type": "Reverb"}, {"id": 2, "type": "Gain"},
+            {"id": 5, "type": "Fuzz", "params": {"gain": 1e9, "colour": 1}},
+            {"id": 1, "type": "AudioInput"}],
+            "connections": [{"from": 5, "to": 7}, {"from": 7, "to": "output"}, {"from": 1, "to": 5}]}""")
+        self.assertEqual(self.pedals(), [("Fuzz", False), ("Reverb", False), ("Gain", True)])
+        self.assertEqual(self.board.slots[0].node.get_parameter_value(0), 100.0)
+        self.assertEqual(self.edges(), [("Fuzz", "Reverb"), ("Reverb", "Sink"), ("Source", "Fuzz")])
+
+    def test_bad_presets_change_nothing(self):
+        self.board.insert(0, "Fuzz")
+        before = self.board.to_json()
+
+        def preset(nodes, connections):
+            return json.dumps({"nodes": nodes, "connections": connections})
+
+        gain = [{"id": i, "type": "Gain"} for i in (1, 2, 3)]
+        bad = [before[:n] for n in range(len(before))]
+        bad += ["[]", "null", "[" * 100000, '{"nodes": 1, "connections": []}', '{"nodes": []}',
+                preset([{"id": 1, "type": "Nope"}], []),
+                preset([{"id": [], "type": "Gain"}], []),
+                preset([{"id": 1, "type": []}], []),
+                preset([{"id": 1, "type": "Gain", "params": {"gain": "loud"}}], []),
+                preset([{"id": 1, "type": "Gain", "params": {"gain": math.nan}}], []),
+                preset([{"id": 1, "type": "Gain", "params": {"gain": 10 ** 400}}], []),
+                preset(gain + gain[:1], []),
+                preset(gain, [{"from": 1, "to": 1}]),
+                preset(gain, [{"from": 1, "to": []}]),
+                preset(gain, [{"from": 1, "to": 2}, {"from": 2, "to": 1}]),
+                preset(gain, [{"from": 1, "to": 2}]),
+                preset(gain, [{"from": 1, "to": 9}, {"from": 9, "to": "output"}]),
+                preset(gain, [{"from": 1, "to": "output"}, {"from": 2, "to": "output"}]),
+                preset(gain, [{"from": 1, "to": "output"}, {"from": 2, "to": 3}, {"from": 3, "to": 2}]),
+                preset(gain, [{"from": 1, "to": 2}, {"from": 1, "to": 3}]),
+                preset([{"id": i, "type": "Gain"} for i in range(MAX_SLOTS + 1)], [])]
+        for text in bad:
+            with self.subTest(text=text[:80]), self.assertRaises(PresetError):
+                self.board.load_json(text)
+        self.assertEqual(self.board.to_json(), before)
+        self.assertEqual(self.edges(), [("Fuzz", "Sink"), ("Source", "Fuzz")])
+
+    def test_a_full_board_can_be_replaced(self):
+        for i in range(MAX_SLOTS):
+            self.board.insert(i, "Gain")
+            self.graph.read(8)
+        with self.assertRaises(ValueError):
+            self.board.insert(0, "Gain")
+        text = self.board.to_json()
+        with self.assertRaises(QueueFull):
+            self.board.load_json(text)
+        for _ in range(3):
+            self.graph.read(8)
+            self.board.collect()
+            if not self.board.synced:
+                try:
+                    self.board.resync()
+                except QueueFull:
+                    pass
+        self.assertTrue(self.board.synced)
+        self.graph.read(8)
+        self.board.collect()
+        self.assertEqual(self.board._removed, [])
+        self.assertEqual(self.board.to_json(), text)
+
+    def test_source_can_be_swapped(self):
+        other = ampcore.Gain(self.graph, 1)
+        self.graph.register_node("Other", other)
+        self.board.insert(0, "Fuzz")
+        self.board.set_source(other)
+        self.assertEqual(self.edges(), [("Fuzz", "Sink"), ("Other", "Fuzz")])
+        self.board.set_source(other)
+
+        while self.graph.post_connect(self.board.slots[0].node, self.sink):
+            pass
+        for source in (self.src, other, self.src):
+            with self.assertRaises(QueueFull):
+                self.board.set_source(source)
+        self.graph.read(8)
+        self.board.resync()
+        self.assertEqual(self.edges(), [("Fuzz", "Sink"), ("Source", "Fuzz")])
 
     def test_queue_full_raises_and_resync_recovers(self):
         while self.graph.post_connect(self.src, self.sink):

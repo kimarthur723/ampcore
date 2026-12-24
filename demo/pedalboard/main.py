@@ -1,5 +1,6 @@
 """Pedalboard demo: an ordered strip of ampcore effects, rewired live."""
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -79,11 +80,16 @@ class App:
             self.status = f"no audio: {exc}"
         sr = self.engine.get_sample_rate() if self.engine else SAMPLE_RATE
 
-        self.source = ampcore.FileInputNode(self.graph, str(ensure_riff()), CHANNELS, sr)
-        self.source.set_looping(True)
+        riff = ampcore.FileInputNode(self.graph, str(ensure_riff()), CHANNELS, sr)
+        riff.set_looping(True)
+        self.sources = {"riff": riff}
+        if self.engine and self.engine.get_capture_channels() == CHANNELS:
+            self.sources["mic"] = ampcore.AudioInputNode(self.graph, CHANNELS)
+            self.engine.set_input_node(self.sources["mic"])
+        self.source_name = "riff"
         self.meter = ampcore.MeterNode(self.graph, CHANNELS)
         self.graph.connect_to_output(self.meter)
-        self.board = Board(self.graph, self.source, self.meter, sr)
+        self.board = Board(self.graph, riff, self.meter, sr)
 
         for name in ("NoiseGate", "Fuzz", "ToneStack", "Reverb"):
             self.board.insert(len(self.board.slots), name)
@@ -95,6 +101,8 @@ class App:
             self.status = ""
         except QueueFull:
             self.status = "command queue full; retrying"  # see frame()
+        except ValueError as exc:  # a full board or a bad preset; nothing changed
+            self.status = str(exc)
         self.rebuild_strip()
 
     def add(self):
@@ -115,6 +123,46 @@ class App:
         index_to = dpg.get_item_user_data(sender)  # not passed to drop callbacks
         if index_from != index_to:
             self.edit(self.board.move, index_from, index_to)
+
+    def set_source(self, sender, name):
+        self.source_name = name
+        self.edit(self.board.set_source, self.sources[name])
+
+    def save(self, sender, selection):
+        # ask first: the dialog doesn't, and it turns "board.v2" into board.json
+        path = selection["file_path_name"]
+        if os.path.exists(path):
+            dpg.set_value("replace_path", path)
+            dpg.show_item("replace_dialog")
+        else:
+            self.write(path)
+
+    def replace(self):
+        dpg.hide_item("replace_dialog")
+        self.write(dpg.get_value("replace_path"))
+
+    def write(self, path):
+        tmp = path + ".tmp"
+        try:
+            # rename into place, so a failed save can't ruin the old preset
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(self.board.to_json())
+            os.replace(tmp, path)
+            self.status = f"saved {path}"
+        except OSError as exc:
+            self.status = f"not saved: {exc}"
+        dpg.set_value("status", self.status)
+
+    def load(self, sender, selection):
+        path = selection["file_path_name"]
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            self.status = f"not loaded: {exc}"
+            dpg.set_value("status", self.status)
+            return
+        self.edit(self.board.load_json, text)
 
     def running(self):
         return self.engine is not None and self.engine.is_started()
@@ -138,7 +186,13 @@ class App:
         with dpg.window(tag="main"):
             with dpg.group(horizontal=True):
                 dpg.add_button(label="start", tag="transport", callback=self.toggle_engine, width=70)
-                dpg.add_text("source: riff.wav (looping)", color=PALETTE["muted"])
+                dpg.add_button(label="save", callback=lambda: dpg.show_item("save_dialog"), width=60)
+                dpg.add_button(label="load", callback=lambda: dpg.show_item("load_dialog"), width=60)
+                dpg.add_text("source:", color=PALETTE["muted"])
+                dpg.add_radio_button(list(self.sources), default_value=self.source_name,
+                                     tag="source", horizontal=True, callback=self.set_source)
+                dpg.add_text("use headphones with the mic" if "mic" in self.sources
+                             else "no microphone found", color=PALETTE["muted"])
             dpg.add_spacer(height=4)
             with dpg.child_window(height=CARD_HEIGHT + 30, horizontal_scrollbar=True, border=False):
                 with dpg.group(horizontal=True, tag="strip"):
@@ -148,6 +202,17 @@ class App:
                 dpg.add_combo(list(NODE_TYPES), default_value="Delay", tag="palette", width=130)
                 dpg.add_button(label="add", callback=self.add, width=60)
                 dpg.add_text("", tag="status", color=PALETTE["muted"])
+        for tag, callback in (("save_dialog", self.save), ("load_dialog", self.load)):
+            with dpg.file_dialog(tag=tag, label=tag.split("_")[0], show=False, modal=True,
+                                 width=640, height=400, default_filename="board",
+                                 callback=callback, cancel_callback=lambda: None):
+                dpg.add_file_extension(".json")
+        with dpg.window(tag="replace_dialog", label="replace this file?", modal=True, show=False,
+                        no_resize=True, width=520, pos=(320, 200)):
+            dpg.add_text("", tag="replace_path", wrap=480)
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="replace", tag="replace_ok", callback=self.replace)
+                dpg.add_button(label="cancel", callback=lambda: dpg.hide_item("replace_dialog"))
         dpg.set_primary_window("main", True)
         self.rebuild_strip()
 
@@ -155,7 +220,7 @@ class App:
         dpg.delete_item("strip", children_only=True)
         with dpg.child_window(parent="strip", width=90, height=CARD_HEIGHT, no_scrollbar=True):
             dpg.add_text("in")
-            dpg.add_text("riff.wav", color=PALETTE["muted"])
+            dpg.add_text(self.source_name, color=PALETTE["muted"])
         for i, slot in enumerate(self.board.slots):
             self.card(i, slot)
         with dpg.child_window(parent="strip", width=110, height=CARD_HEIGHT, no_scrollbar=True):
@@ -183,7 +248,7 @@ class App:
                 dpg.add_text(label, color=PALETTE["muted"])
                 dpg.add_slider_float(min_value=info.min_value, max_value=info.max_value,
                                      default_value=node.get_parameter_value(p), width=-1,
-                                     format="%.3f",
+                                     format="%.3f", clamped=True,
                                      callback=self.set_parameter, user_data=(node, p))
 
     def frame(self):
