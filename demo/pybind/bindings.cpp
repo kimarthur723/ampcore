@@ -1,4 +1,4 @@
-// pybind11 bindings against the C++ module interfaces, not the C ABI (see README.md)
+// pybind11 bindings against the C++ module interfaces, not the C ABI (see demo/pedalboard/README.md)
 // pybind11 headers must be included before any import — GCC 14 modules quirk
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>

@@ -4,6 +4,10 @@
 
 Real-time signal processing library for building audio effect chains. Nodes can be added, removed, and rewired while audio is running.
 
+[![The pedalboard demo](docs/pedalboard.png)](demo/pedalboard/README.md)
+
+The [pedalboard demo](demo/pedalboard/README.md) does exactly that: drag, bypass, add or remove a pedal and the graph is rewired while the audio keeps running, without a lock or a gap.
+
 ## Features
 
 - Real-time audio engine backed by [miniaudio](https://miniaud.io/)
@@ -31,7 +35,7 @@ The library is C++23 internally, exposed through a C API. The C ABI is stable an
 
 The audio callback runs on a high-priority thread with a hard deadline, blocking it causes dropouts. A mutex between the GUI thread and the audio thread risks priority inversion: the audio thread could stall waiting for a lock held by the GUI thread, which the OS scheduler may not prioritize. Instead, graph mutations (`post_connect`, `post_disconnect`) are enqueued into a lock-free queue. The audio thread drains the queue at the top of each callback before processing. The GUI thread never blocks the audio thread.
 
-The tradeoff: the queue has a fixed capacity of 64 commands. Flooding it faster than the audio thread drains it returns `AMPCORE_ERROR_QUEUE_FULL`. For normal GUI interaction this is never reached. Probably.
+The tradeoff: the queue has a fixed capacity of 63 commands. Flooding it faster than the audio thread drains it returns `AMPCORE_ERROR_QUEUE_FULL`. For normal GUI interaction this is never reached. Probably.
 
 ### Atomic parameters
 
@@ -50,9 +54,7 @@ cmake -B build -G Ninja
 cmake --build build
 ```
 
-`demo/` has a C API example and, if pybind11 is installed, two Python ones: a
-live-rewirable [pedalboard](demo/pedalboard/README.md) and a simpler
-[Tk GUI](demo/gui_tk/README.md).
+`demo/main.cpp` is a small C API example. The [pedalboard](demo/pedalboard/README.md) uses the Python bindings in `demo/pybind/`, which are built if pybind11 is installed.
 
 Install:
 

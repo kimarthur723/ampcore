@@ -6,7 +6,7 @@ if(NOT PROJECT_IS_TOP_LEVEL)
     return()
 endif()
 
-# use the python3 on PATH so tkinter and the extension come from one interpreter
+# use the python3 on PATH so the extension matches the interpreter that runs the demo
 if(NOT Python3_EXECUTABLE)
     find_program(AMPCORE_PYTHON3 NAMES python3)
     if(AMPCORE_PYTHON3)
