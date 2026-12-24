@@ -50,7 +50,9 @@ cmake -B build -G Ninja
 cmake --build build
 ```
 
-`demo/` has a C API example and, if pybind11 is installed, a [Tk GUI](demo/gui_tk/README.md).
+`demo/` has a C API example and, if pybind11 is installed, two Python ones: a
+live-rewirable [pedalboard](demo/pedalboard/README.md) and a simpler
+[Tk GUI](demo/gui_tk/README.md).
 
 Install:
 
