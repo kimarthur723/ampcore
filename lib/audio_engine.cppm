@@ -13,6 +13,8 @@ export class AudioEngine
 {
 public:
     // captureChannels 0 = same as graph
+    // Falls back to playback only if there is no capture device, and throws if
+    // there is no output either. JACK is used only if nothing else can play.
     AudioEngine(ProcessorGraph& graph,
                 ma_uint32 sampleRate = 44100,
                 ma_uint32 captureChannels = 0,
@@ -27,20 +29,39 @@ public:
     AudioEngine& operator=(AudioEngine&&) = delete;
 
     ma_uint32 getSampleRate() const;
-    ma_uint32 getCaptureChannels() const;
+    ma_uint32 getCaptureChannels() const; // 0 if playback only
     void start();
     void stop();
     bool isStarted() const;
-    void setInputNode(AudioInputNode* node); // throws on channel mismatch
+    void setInputNode(AudioInputNode* node); // throws on channel mismatch or playback only
 
 private:
     ProcessorGraph& graph_;
     ma_device device_;
     AudioInputNode* inputNode_ = nullptr;
 
+    static ma_result openDevice(const ma_device_config& config, ma_device* pDevice);
     static void audioCallback(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount);
     void processAudio(float* pOutput, const float* pInput, ma_uint32 frameCount);
 };
+
+// Every real backend except JACK. Null is left out because it "succeeds" with no
+// sound; JACK because a failed open can crash the process under pipewire-jack,
+// so the constructor only tries it once everything else has failed.
+ma_result AudioEngine::openDevice(const ma_device_config& config, ma_device* pDevice)
+{
+    ma_backend enabled[MA_BACKEND_COUNT];
+    size_t enabledCount = 0;
+    ma_get_enabled_backends(enabled, MA_BACKEND_COUNT, &enabledCount);
+
+    ma_backend usable[MA_BACKEND_COUNT];
+    ma_uint32 usableCount = 0;
+    for (size_t i = 0; i < enabledCount; ++i)
+        if (enabled[i] != ma_backend_null && enabled[i] != ma_backend_jack)
+            usable[usableCount++] = enabled[i];
+
+    return ma_device_init_ex(usable, usableCount, nullptr, &config, pDevice);
+}
 
 AudioEngine::AudioEngine(
     ProcessorGraph& graph,
@@ -65,7 +86,27 @@ AudioEngine::AudioEngine(
     config.pUserData = this;
     config.dataCallback = audioCallback;
 
-    ma_result result = ma_device_init(nullptr, &config, &device_);
+    ma_result result = openDevice(config, &device_);
+
+    if (result != MA_SUCCESS)
+    {
+        // no usable capture device
+        config.deviceType = ma_device_type_playback;
+        result = openDevice(config, &device_);
+    }
+
+    if (result != MA_SUCCESS)
+    {
+        const ma_backend jack = ma_backend_jack;
+        config.deviceType = ma_device_type_duplex;
+        result = ma_device_init_ex(&jack, 1, nullptr, &config, &device_);
+
+        if (result != MA_SUCCESS)
+        {
+            config.deviceType = ma_device_type_playback;
+            result = ma_device_init_ex(&jack, 1, nullptr, &config, &device_);
+        }
+    }
 
     if (result != MA_SUCCESS)
     {
@@ -88,16 +129,19 @@ ma_uint32 AudioEngine::getSampleRate() const
 
 ma_uint32 AudioEngine::getCaptureChannels() const
 {
-    return device_.capture.channels;
+    return device_.type == ma_device_type_duplex ? device_.capture.channels : 0;
 }
 
 void AudioEngine::setInputNode(AudioInputNode* node)
 {
-    if (node && node->getChannels() != device_.capture.channels)
+    if (node && getCaptureChannels() == 0)
+        throw std::runtime_error("No capture device: the engine is running playback only");
+
+    if (node && node->getChannels() != getCaptureChannels())
     {
         throw std::invalid_argument(
             "AudioInputNode has " + std::to_string(node->getChannels()) +
-            " channels but the capture stream has " + std::to_string(device_.capture.channels));
+            " channels but the capture stream has " + std::to_string(getCaptureChannels()));
     }
     inputNode_ = node;
 }

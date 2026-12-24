@@ -70,7 +70,7 @@ int main()
     ampcore_graph_connect(graph, reverb,    meter);
     ampcore_graph_connect_to_output(graph, meter);
 
-    ampcore_engine_set_input_node(engine, input);
+    check(ampcore_engine_set_input_node(engine, input), "ampcore_engine_set_input_node");
     check(ampcore_engine_start(engine), "ampcore_engine_start");
 
     std::atomic<bool> running{true};

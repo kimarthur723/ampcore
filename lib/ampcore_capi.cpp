@@ -1,6 +1,7 @@
 #include "ampcore_capi.h"
 #include "miniaudio.h"
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <cstdio>
 // NOTE: file I/O here uses C stdio rather than <fstream>/<sstream>. Those pull in
@@ -167,8 +168,14 @@ AmpcoreResult ampcore_engine_set_input_node(AmpcoreNode engine, AmpcoreNode inpu
     if (!engine || !input_node) return AMPCORE_ERROR_NULL_ARG;
     auto* input = as<AudioInputNode>(input_node);
     if (!input) return AMPCORE_ERROR_INVALID_ARG;
-    static_cast<AudioEngine*>(engine)->setInputNode(input);
-    return AMPCORE_OK;
+    try {
+        static_cast<AudioEngine*>(engine)->setInputNode(input);
+        return AMPCORE_OK;
+    } catch (const std::invalid_argument&) {
+        return AMPCORE_ERROR_INVALID_ARG; // channel mismatch
+    } catch (...) {
+        return AMPCORE_ERROR_INIT_FAILED; // playback only, no capture device
+    }
 }
 
 /* ── AudioInputNode ──────────────────────────────────────────────────────── */

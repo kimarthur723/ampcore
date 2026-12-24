@@ -56,6 +56,8 @@ AmpcoreResult ampcore_engine_start(AmpcoreNode engine);
 AmpcoreResult ampcore_engine_stop(AmpcoreNode engine);
 int       ampcore_engine_is_started(AmpcoreNode engine);
 uint32_t  ampcore_engine_get_sample_rate(AmpcoreNode engine);
+/* AMPCORE_ERROR_INVALID_ARG on a channel mismatch, AMPCORE_ERROR_INIT_FAILED if
+   there is no capture device and the engine is running playback only */
 AmpcoreResult ampcore_engine_set_input_node(AmpcoreNode engine, AmpcoreNode input_node);
 
 /* ── AudioInputNode ─────────────────────────────────────────────────────── */
