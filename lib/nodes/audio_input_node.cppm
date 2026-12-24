@@ -23,6 +23,7 @@ public:
 private:
     const float* inputPtr_ = nullptr;
     ma_uint32 inputFrameCount_ = 0;
+    ma_uint32 inputPos_ = 0; // frames of the block already handed out
     ma_uint32 channels_;
 };
 
@@ -37,8 +38,12 @@ void AudioInputNode::process(float* pOutput, const float* pInput, ma_uint32 fram
 
     if (inputPtr_ != nullptr)
     {
-        ma_uint32 framesToCopy = (frameCount < inputFrameCount_) ? frameCount : inputFrameCount_;
-        std::memcpy(pOutput, inputPtr_, framesToCopy * channels_ * sizeof(float));
+        // miniaudio pulls effects in chunks of at most 480 frames, so one
+        // device block can arrive here as several calls
+        ma_uint32 framesLeft = inputFrameCount_ - inputPos_;
+        ma_uint32 framesToCopy = (frameCount < framesLeft) ? frameCount : framesLeft;
+        std::memcpy(pOutput, inputPtr_ + inputPos_ * channels_, framesToCopy * channels_ * sizeof(float));
+        inputPos_ += framesToCopy;
 
         if (framesToCopy < frameCount)
         {
@@ -56,10 +61,12 @@ void AudioInputNode::writeInput(const float* pInput, ma_uint32 frameCount)
 {
     inputPtr_ = pInput;
     inputFrameCount_ = frameCount;
+    inputPos_ = 0;
 }
 
 void AudioInputNode::clearInput()
 {
     inputPtr_ = nullptr;
     inputFrameCount_ = 0;
+    inputPos_ = 0;
 }

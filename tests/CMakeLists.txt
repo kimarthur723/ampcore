@@ -8,6 +8,7 @@ FetchContent_MakeAvailable(Catch2)
 
 add_executable(ampcore_tests
   test_fuzz.cpp
+  test_audio_input.cpp
   test_file_input.cpp
   test_graph_registry.cpp
   test_cabinet.cpp
