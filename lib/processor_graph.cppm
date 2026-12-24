@@ -6,6 +6,7 @@ module;
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <xmmintrin.h>
 #define AMPCORE_FLUSH_DENORMALS_X86
@@ -149,6 +150,8 @@ public:
         NodeBase* node;
     };
 
+    // Throws std::invalid_argument if the node is registered already, or the id
+    // is taken, negative or INT_MAX.
     int  registerNode(const std::string& typeName, NodeBase* node);
     void registerNode(int id, const std::string& typeName, NodeBase* node);
     void unregisterNode(int id);
@@ -168,7 +171,8 @@ public:
 
     // replaces registered nodes only; fails without side effects on bad json
     // or pending commands. An existing "AudioInput" node is kept and reused,
-    // because the engine holds a pointer to it. detach blocks until the audio
+    // because the engine holds a pointer to it; with several, the first one
+    // registered. detach blocks until the audio
     // thread is done with the node, so this is live-safe but stalls the caller
     // briefly
     bool loadFromJson(const std::string& json,
@@ -220,6 +224,8 @@ private:
 ProcessorGraph::ProcessorGraph(ma_uint32 channels)
     : channels_(channels), initialized_(false)
 {
+    requireValidChannels(channels);
+
     ma_node_graph_config config = ma_node_graph_config_init(channels);
 
     ma_result result = ma_node_graph_init(&config, nullptr, &graph_);
@@ -372,6 +378,7 @@ void ProcessorGraph::recordConnection(NodeBase* from, NodeBase* to, bool toOutpu
 {
     int fromId = findNodeId(from);
     if (fromId < 0) return;
+    dropConnectionsFrom(from);
 
     int toId = -1;
     if (!toOutput)
@@ -380,7 +387,6 @@ void ProcessorGraph::recordConnection(NodeBase* from, NodeBase* to, bool toOutpu
         if (toId < 0) return;
     }
 
-    dropConnectionsFrom(from);
     registeredConnections_.push_back({fromId, toId, toOutput});
 }
 
@@ -394,13 +400,19 @@ void ProcessorGraph::dropConnectionsFrom(NodeBase* node)
 
 int ProcessorGraph::registerNode(const std::string& typeName, NodeBase* node)
 {
-    int id = nextNodeId_++;
+    int id = nextNodeId_;
     registerNode(id, typeName, node);
     return id;
 }
 
 void ProcessorGraph::registerNode(int id, const std::string& typeName, NodeBase* node)
 {
+    if (id < 0 || id == std::numeric_limits<int>::max())
+        throw std::invalid_argument("node id out of range");
+    for (const auto& rn : registeredNodes_)
+        if (rn.id == id || rn.node == node)
+            throw std::invalid_argument("node or node id is already registered");
+
     registeredNodes_.push_back({id, typeName, node});
     if (id >= nextNodeId_) nextNodeId_ = id + 1;
     node->setDestroyHook(&ProcessorGraph::onNodeDestroyed, this);
@@ -482,6 +494,14 @@ bool ProcessorGraph::loadFromJson(const std::string& json,
     if (!parsePreset(json, nodes, connections))
         return false;
 
+    constexpr int maxId = 1 << 30; // ids of later nodes count up from the highest
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+    {
+        if (nodes[i].id < 0 || nodes[i].id > maxId) return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (nodes[j].id == nodes[i].id) return false;
+    }
+
     if (hasPendingCommands())
         return false;
 
@@ -519,7 +539,7 @@ bool ProcessorGraph::loadFromJson(const std::string& json,
             int paramCount = node->getParameterCount();
             for (int i = 0; i < paramCount; ++i)
             {
-                if (std::string(node->getParameterInfo(i).name) == name)
+                if (node->getParameterInfo(i).name == name)
                 {
                     node->setParameterValue(i, value);
                     break;

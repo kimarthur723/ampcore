@@ -1,5 +1,8 @@
 module;
 #include "miniaudio.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
 
 export module node_base;
 
@@ -18,6 +21,36 @@ export struct ParameterInfo {
     float default_value;
     const char* unit;
 };
+
+// miniaudio keeps channel counts in 8 bits and only asserts on more, which would
+// let a 258-channel node pass for a stereo one.
+export inline void requireValidChannels(ma_uint32 channels)
+{
+    if (channels == 0 || channels > MA_MAX_CHANNELS)
+        throw std::invalid_argument("channel count must be 1 to 254");
+}
+
+export inline void requireValidSampleRate(ma_uint32 sampleRate)
+{
+    if (sampleRate == 0)
+        throw std::invalid_argument("sample rate must not be 0");
+}
+
+// a parameter value for use in process(): inside its range, never NaN
+export inline float inRange(float value, float min, float max)
+{
+    return value >= min ? std::min(value, max) : min;
+}
+
+// level of a frame across its channels; a bad sample counts as silence, so it
+// can't get stuck in an envelope
+export inline float framePeak(const float* frame, ma_uint32 channels)
+{
+    float peak = 0.0f;
+    for (ma_uint32 ch = 0; ch < channels; ++ch)
+        peak = std::max(peak, std::fabs(frame[ch])); // false for NaN
+    return std::isfinite(peak) ? peak : 0.0f;
+}
 
 export class NodeBase
 {

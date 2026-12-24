@@ -38,6 +38,8 @@ static ma_node_vtable effectVTable = {
 EffectNode::EffectNode(ProcessorGraph& graph, ma_uint32 channels)
     : NodeBase(graph.get())
 {
+    requireValidChannels(channels);
+
     ma_uint32 inputChannels[] = { channels };
     ma_uint32 outputChannels[] = { channels };
 

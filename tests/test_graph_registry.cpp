@@ -340,3 +340,85 @@ TEST_CASE("loading a preset keeps the live audio input", "[preset]")
     for (const auto& rn : nodes)
         if (rn.node != &input) destroy(rn.node, nullptr);
 }
+
+TEST_CASE("the registry can not be left with a dangling node", "[registry]")
+{
+    ProcessorGraph graph(1);
+    auto gain = std::make_unique<Gain>(graph, 1);
+    Gain other(graph, 1);
+    int id = graph.registerNode("Gain", gain.get());
+
+    REQUIRE_THROWS(graph.registerNode("Again", gain.get()));
+    REQUIRE_THROWS(graph.registerNode(id, "Gain", &other));
+    REQUIRE_THROWS(graph.registerNode(-5, "Gain", &other));
+    REQUIRE_THROWS(graph.registerNode(std::numeric_limits<int>::max(), "Gain", &other));
+
+    gain.reset();
+    REQUIRE(graph.getRegisteredNodes().empty());
+    REQUIRE(graph.registerNode("Gain", &other) == id + 1);
+}
+
+TEST_CASE("an edge to an unregistered node replaces the recorded one", "[registry]")
+{
+    ProcessorGraph graph(1);
+    Gain a(graph, 1), hidden(graph, 1);
+    graph.registerNode("Gain", &a);
+    graph.connectToOutput(&a);
+    REQUIRE(hasEdge(graph.serializeToJson(), "\"output\""));
+    graph.connect(&a, &hidden);
+    REQUIRE_FALSE(hasEdge(graph.serializeToJson(), "\"from\""));
+}
+
+TEST_CASE("malformed presets are rejected", "[preset]")
+{
+    ProcessorGraph graph(1);
+    Gain keep(graph, 1);
+    graph.registerNode("Gain", &keep);
+
+    auto preset = [](const std::string& nodes, const std::string& connections) {
+        return "{\"nodes\":[" + nodes + "],\"connections\":[" + connections + "]}";
+    };
+    const std::string gain = R"({"id":0,"type":"Gain"},{"id":1,"type":"Gain"})";
+    for (const std::string& bad : {
+             std::string("{}"), std::string(R"({"nodes":[]})"), std::string(R"({"connections":[]})"),
+             preset(R"({"id":-1,"type":"Gain"})", ""),
+             preset(R"({"id":2147483647,"type":"Gain"})", ""),
+             preset(R"({"id":99999999999,"type":"Gain"})", ""),
+             preset(R"({"id":1,"type":"Gain"},{"id":1,"type":"Fuzz"})", ""),
+             preset(R"({"type":"Gain"},{"type":"Fuzz"})", ""),
+             preset(R"({"id":1,"type":"Gain","params":{"gain":"0.8"}})", ""),
+             preset(R"({"id":1,"type":"Gain","params":{"gain":}})", ""),
+             preset(R"({"id":1,"type":"Gain","extra":})", ""),
+             preset(R"({"id":1,"type":"Gain","extra":[1})", ""),
+             preset(gain, R"({"from":1,"to":"Output"})"),
+             preset(gain, R"({"from":1,"to":1e30})"),
+             preset(gain, R"({"from":1,"to":7})")})
+    {
+        INFO(bad);
+        REQUIRE_FALSE(graph.loadFromJson(bad, factory, destroy));
+        REQUIRE(graph.findNodeId(&keep) != -1);
+    }
+}
+
+TEST_CASE("presets may have fields this version does not know", "[preset]")
+{
+    ProcessorGraph graph(1);
+    REQUIRE(graph.loadFromJson(R"({"version": 2, "meta": {"tags": ["a}", "b\"]"], "x": [[1], {}]},
+        "nodes": [{"name": "boost", "id": 16777217, "type": "Gain", "ui": {"x": 1.5e3}, "on": true},
+                  {"id": 16777216, "type": "Fuzz"}],
+        "connections": [{"colour": null, "from": 16777216, "to": 16777217}], "last": "z"})", factory, destroy));
+    REQUIRE(hasEdge(graph.serializeToJson(), "\"from\": 16777216, \"to\": 16777217"));
+    const auto nodes = graph.getRegisteredNodes();
+    for (const auto& rn : nodes) destroy(rn.node, nullptr);
+}
+
+TEST_CASE("values outside a slider's range survive a preset", "[preset]")
+{
+    ProcessorGraph graph(1);
+    auto* inverter = new Gain(graph, 1, -1.0f); // swaps the phase
+    graph.registerNode("Gain", inverter);
+    REQUIRE(graph.loadFromJson(graph.serializeToJson(), factory, destroy));
+    NodeBase* loaded = graph.getRegisteredNodes()[0].node;
+    REQUIRE(loaded->getParameterValue(0) == -1.0f);
+    destroy(loaded, nullptr);
+}

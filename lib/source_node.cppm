@@ -37,6 +37,8 @@ static ma_node_vtable sourceVTable = {
 SourceNode::SourceNode(ProcessorGraph& graph, ma_uint32 channels)
     : NodeBase(graph.get())
 {
+    requireValidChannels(channels);
+
     ma_uint32 outputChannels[] = { channels };
 
     ma_node_config config = ma_node_config_init();

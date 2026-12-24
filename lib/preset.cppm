@@ -74,20 +74,10 @@ std::string parseString(const std::string& json, size_t& pos)
     return result;
 }
 
-// Parses a number or the string "output".
-// Sets isOutput=true if the value was "output", otherwise parses as float.
-float parseNumberOrOutput(const std::string& json, size_t& pos, bool& isOutput)
+float parseNumber(const std::string& json, size_t& pos)
 {
     skipWhitespace(json, pos);
-    isOutput = false;
     if (pos >= json.size()) throw std::invalid_argument("preset ends early");
-    if (pos < json.size() && json[pos] == '"')
-    {
-        std::string s = parseString(json, pos);
-        if (s == "output") isOutput = true;
-        return 0.0f;
-    }
-    // parse number
     size_t start = pos;
     if (pos < json.size() && (json[pos] == '-' || json[pos] == '+')) ++pos;
     while (pos < json.size() && (json[pos] >= '0' && json[pos] <= '9')) ++pos;
@@ -109,12 +99,6 @@ float parseNumberOrOutput(const std::string& json, size_t& pos, bool& isOutput)
     return value;
 }
 
-float parseNumber(const std::string& json, size_t& pos)
-{
-    bool dummy;
-    return parseNumberOrOutput(json, pos, dummy);
-}
-
 // shortest form that reads back as the same float, in any locale
 std::string formatFloat(float value)
 {
@@ -131,6 +115,33 @@ int parseInt(const std::string& json, size_t& pos)
     while (pos < json.size() && (json[pos] >= '0' && json[pos] <= '9')) ++pos;
     std::string numStr = json.substr(start, pos - start);
     return std::stoi(numStr);
+}
+
+// Steps over the value of a key this version doesn't know.
+void skipValue(const std::string& json, size_t& pos)
+{
+    skipWhitespace(json, pos);
+    int depth = 0;
+    size_t start = pos;
+    while (pos < json.size())
+    {
+        char c = json[pos];
+        if (depth == 0 && (c == ',' || c == '}' || c == ']'))
+        {
+            if (pos > start) return;
+            break; // no value at all
+        }
+        if (c == '"')
+        {
+            parseString(json, pos);
+            continue;
+        }
+        if (c == '{' || c == '[') ++depth;
+        if (c == '}' || c == ']') --depth;
+        ++pos;
+        if (depth == 0 && (c == '}' || c == ']')) return;
+    }
+    throw std::invalid_argument("bad value in preset");
 }
 
 } // anon namespace
@@ -198,6 +209,8 @@ static bool parseDocument(const std::string& json,
     size_t pos = 0;
     if (!expect(json, pos, '{')) return false;
 
+    bool sawNodes = false, sawConnections = false;
+
     // Parse top-level keys
     for (;;)
     {
@@ -213,6 +226,7 @@ static bool parseDocument(const std::string& json,
 
         if (key == "nodes")
         {
+            sawNodes = true;
             if (!expect(json, pos, '[')) return false;
             for (;;)
             {
@@ -253,12 +267,14 @@ static bool parseDocument(const std::string& json,
                             node.params.push_back({pname, pval});
                         }
                     }
+                    else skipValue(json, pos);
                 }
                 outNodes.push_back(std::move(node));
             }
         }
         else if (key == "connections")
         {
+            sawConnections = true;
             if (!expect(json, pos, '[')) return false;
             for (;;)
             {
@@ -285,25 +301,22 @@ static bool parseDocument(const std::string& json,
                         conn.from = parseInt(json, pos);
                     else if (ckey == "to")
                     {
-                        bool isOut = false;
-                        float val = parseNumberOrOutput(json, pos, isOut);
-                        if (isOut)
-                        {
-                            conn.toOutput = true;
-                            conn.to = -1;
-                        }
-                        else
-                        {
-                            conn.to = static_cast<int>(val);
-                        }
+                        skipWhitespace(json, pos);
+                        conn.toOutput = pos < json.size() && json[pos] == '"';
+                        if (!conn.toOutput)
+                            conn.to = parseInt(json, pos);
+                        else if (parseString(json, pos) != "output")
+                            return false;
                     }
+                    else skipValue(json, pos);
                 }
                 outConnections.push_back(conn);
             }
         }
+        else skipValue(json, pos);
     }
 
-    return true;
+    return sawNodes && sawConnections;
 }
 
 // false on anything malformed, including a file that was cut short
