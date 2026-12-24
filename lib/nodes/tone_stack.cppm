@@ -103,6 +103,7 @@ ToneStack::ToneStack(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sample
     , dirty_(true)
     , state_(static_cast<std::size_t>(channels) * 3 * 4, 0.0f)
 {
+    requireValidSampleRate(sampleRate);
     recalcCoeffs();
 }
 

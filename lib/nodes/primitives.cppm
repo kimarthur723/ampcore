@@ -8,6 +8,7 @@ module;
 export module primitives;
 
 import node_base;
+import ramp;
 import processor_graph;
 import effect_node;
 
@@ -24,9 +25,13 @@ public:
 
     void process(float* pOutput, const float* pInput, ma_uint32 frameCount) override
     {
-        float g = gain_.load(std::memory_order_relaxed);
-        for (ma_uint32 i = 0; i < frameCount * channels_; ++i)
-            pOutput[i] = pInput[i] * g;
+        ramp_.begin(gain_.load(std::memory_order_relaxed), frameCount);
+        for (ma_uint32 f = 0; f < frameCount; ++f)
+        {
+            float g = ramp_.next();
+            for (ma_uint32 ch = 0; ch < channels_; ++ch)
+                pOutput[f * channels_ + ch] = pInput[f * channels_ + ch] * g;
+        }
     }
 
     int getParameterCount() const override { return 1; }
@@ -55,6 +60,7 @@ public:
 private:
     ma_uint32          channels_;
     std::atomic<float> gain_;
+    Ramp               ramp_;
 };
 
 // ── Biquad ────────────────────────────────────────────────────────────────────
@@ -81,9 +87,10 @@ public:
         , mode_(static_cast<int>(mode))
         , freq_(freq), q_(q), dbGain_(dbGain)
         , dirty_(true)
-        , state_(static_cast<std::size_t>(channels) * 4, 0.0f)
-        , b0_(1.0f), b1_(0.0f), b2_(0.0f), a1_(0.0f), a2_(0.0f)
-    {}
+        , state_(static_cast<std::size_t>(channels) * 4, 0.0)
+    {
+        requireValidSampleRate(sampleRate);
+    }
 
     void setFreq(float freq) {
         freq_.store(freq, std::memory_order_relaxed);
@@ -148,15 +155,17 @@ private:
     std::atomic<float> dbGain_;
     std::atomic<bool>  dirty_;
 
-    std::vector<float> state_; // [x1, x2, y1, y2] per channel
+    // double: at 96 kHz the poles of a low corner sit so close to 1 that float
+    // coefficients put the filter in the wrong place
+    std::vector<double> state_; // [x1, x2, y1, y2] per channel
 
     // Written only by audio thread after dirty_ check — no sync needed.
-    float b0_, b1_, b2_, a1_, a2_;
+    double b0_ = 1.0, b1_ = 0.0, b2_ = 0.0, a1_ = 0.0, a2_ = 0.0;
 };
 
 void Biquad::recalcCoeffs()
 {
-    constexpr float pi = 3.14159265358979323846f;
+    constexpr double pi = 3.14159265358979323846;
 
     float freq   = freq_.load(std::memory_order_relaxed);
     float q      = q_.load(std::memory_order_relaxed);
@@ -175,59 +184,59 @@ void Biquad::recalcCoeffs()
     // the shelves use q as a slope, which is only defined up to 1
     float slope = std::min(q, 1.0f);
 
-    float w0    = 2.0f * pi * freq / static_cast<float>(sampleRate_);
-    float cosw0 = std::cos(w0);
-    float sinw0 = std::sin(w0);
-    float alpha = sinw0 / (2.0f * q);
+    double w0    = 2.0 * pi * freq / sampleRate_;
+    double cosw0 = std::cos(w0);
+    double sinw0 = std::sin(w0);
+    double alpha = sinw0 / (2.0 * q);
 
-    float A   = std::pow(10.0f, dbGain / 40.0f);
-    float sqA = std::sqrt(A);
+    double A   = std::pow(10.0, dbGain / 40.0);
+    double sqA = std::sqrt(A);
 
-    float b0, b1, b2, a0, a1, a2;
+    double b0, b1, b2, a0, a1, a2;
 
     switch (static_cast<Mode>(mode)) {
         case Mode::LowPass:
-            b0 = (1.0f - cosw0) * 0.5f;
-            b1 =  1.0f - cosw0;
-            b2 = (1.0f - cosw0) * 0.5f;
-            a0 =  1.0f + alpha;
-            a1 = -2.0f * cosw0;
-            a2 =  1.0f - alpha;
+            b0 = (1.0 - cosw0) * 0.5;
+            b1 =  1.0 - cosw0;
+            b2 = (1.0 - cosw0) * 0.5;
+            a0 =  1.0 + alpha;
+            a1 = -2.0 * cosw0;
+            a2 =  1.0 - alpha;
             break;
         case Mode::HighPass:
-            b0 =  (1.0f + cosw0) * 0.5f;
-            b1 = -(1.0f + cosw0);
-            b2 =  (1.0f + cosw0) * 0.5f;
-            a0 =   1.0f + alpha;
-            a1 =  -2.0f * cosw0;
-            a2 =   1.0f - alpha;
+            b0 =  (1.0 + cosw0) * 0.5;
+            b1 = -(1.0 + cosw0);
+            b2 =  (1.0 + cosw0) * 0.5;
+            a0 =   1.0 + alpha;
+            a1 =  -2.0 * cosw0;
+            a2 =   1.0 - alpha;
             break;
         case Mode::BandPass:
-            b0 =  sinw0 * 0.5f;
-            b1 =  0.0f;
-            b2 = -sinw0 * 0.5f;
-            a0 =  1.0f + alpha;
-            a1 = -2.0f * cosw0;
-            a2 =  1.0f - alpha;
+            b0 =  sinw0 * 0.5;
+            b1 =  0.0;
+            b2 = -sinw0 * 0.5;
+            a0 =  1.0 + alpha;
+            a1 = -2.0 * cosw0;
+            a2 =  1.0 - alpha;
             break;
         case Mode::Notch:
-            b0 =  1.0f;
-            b1 = -2.0f * cosw0;
-            b2 =  1.0f;
-            a0 =  1.0f + alpha;
-            a1 = -2.0f * cosw0;
-            a2 =  1.0f - alpha;
+            b0 =  1.0;
+            b1 = -2.0 * cosw0;
+            b2 =  1.0;
+            a0 =  1.0 + alpha;
+            a1 = -2.0 * cosw0;
+            a2 =  1.0 - alpha;
             break;
         case Mode::Peak:
-            b0 =  1.0f + alpha * A;
-            b1 = -2.0f * cosw0;
-            b2 =  1.0f - alpha * A;
-            a0 =  1.0f + alpha / A;
-            a1 = -2.0f * cosw0;
-            a2 =  1.0f - alpha / A;
+            b0 =  1.0 + alpha * A;
+            b1 = -2.0 * cosw0;
+            b2 =  1.0 - alpha * A;
+            a0 =  1.0 + alpha / A;
+            a1 = -2.0 * cosw0;
+            a2 =  1.0 - alpha / A;
             break;
         case Mode::LowShelf: {
-            float alphaS = sinw0 * 0.5f * std::sqrt((A + 1.0f / A) * (1.0f / slope - 1.0f) + 2.0f);
+            double alphaS = sinw0 * 0.5 * std::sqrt((A + 1.0 / A) * (1.0 / slope - 1.0) + 2.0);
             b0 =    A * ((A+1) - (A-1)*cosw0 + 2*sqA*alphaS);
             b1 = 2*A * ((A-1) - (A+1)*cosw0);
             b2 =    A * ((A+1) - (A-1)*cosw0 - 2*sqA*alphaS);
@@ -237,7 +246,7 @@ void Biquad::recalcCoeffs()
             break;
         }
         case Mode::HighShelf: {
-            float alphaS = sinw0 * 0.5f * std::sqrt((A + 1.0f / A) * (1.0f / slope - 1.0f) + 2.0f);
+            double alphaS = sinw0 * 0.5 * std::sqrt((A + 1.0 / A) * (1.0 / slope - 1.0) + 2.0);
             b0 =    A * ((A+1) + (A-1)*cosw0 + 2*sqA*alphaS);
             b1 = -2*A * ((A-1) + (A+1)*cosw0);
             b2 =    A * ((A+1) + (A-1)*cosw0 - 2*sqA*alphaS);
@@ -263,22 +272,22 @@ void Biquad::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
         recalcCoeffs();
 
     for (ma_uint32 ch = 0; ch < channels_; ++ch) {
-        float x1 = state_[ch * 4 + 0];
-        float x2 = state_[ch * 4 + 1];
-        float y1 = state_[ch * 4 + 2];
-        float y2 = state_[ch * 4 + 3];
+        double x1 = state_[ch * 4 + 0];
+        double x2 = state_[ch * 4 + 1];
+        double y1 = state_[ch * 4 + 2];
+        double y2 = state_[ch * 4 + 3];
 
         for (ma_uint32 f = 0; f < frameCount; ++f) {
             ma_uint32 i = f * channels_ + ch;
-            float x = pInput[i];
-            float y = b0_ * x + b1_ * x1 + b2_ * x2 - a1_ * y1 - a2_ * y2;
-            pOutput[i] = y;
+            double x = pInput[i];
+            double y = b0_ * x + b1_ * x1 + b2_ * x2 - a1_ * y1 - a2_ * y2;
+            pOutput[i] = static_cast<float>(y);
             x2 = x1; x1 = x;
             y2 = y1; y1 = y;
         }
 
         // a bad input sample must not stick in the feedback path for good
-        if (!std::isfinite(x1 + x2 + y1 + y2)) x1 = x2 = y1 = y2 = 0.0f;
+        if (!std::isfinite(static_cast<float>(x1 + x2 + y1 + y2))) x1 = x2 = y1 = y2 = 0.0;
 
         state_[ch * 4 + 0] = x1;
         state_[ch * 4 + 1] = x2;

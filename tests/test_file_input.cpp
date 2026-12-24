@@ -3,6 +3,7 @@
 
 #include "wav.h"
 
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <vector>
@@ -89,4 +90,32 @@ TEST_CASE("FileInputNode throws when the file is missing", "[file_input]")
 {
     ProcessorGraph graph(1);
     REQUIRE_THROWS(FileInputNode(graph, "/no/such/file.wav", 1, 44100));
+}
+
+TEST_CASE("looping a file of another sample rate is seamless", "[file_input]")
+{
+    for (unsigned rate : {22050u, 48000u, 96000u})
+    {
+        ProcessorGraph graph(1);
+        std::vector<int16_t> samples(rate / 10, 16384);
+        FileInputNode node(graph, writeWav("resampled.wav", samples, rate).c_str(), 1, 44100);
+        node.setLooping(true);
+
+        std::vector<float> out(3 * 4410);
+        node.process(out.data(), nullptr, static_cast<unsigned>(out.size()));
+        for (std::size_t i = 100; i < out.size(); ++i)
+            if (std::fabs(out[i] - 0.5f) > 0.01f) FAIL("rate " << rate << " frame " << i << ": " << out[i]);
+    }
+}
+
+TEST_CASE("looping can be turned on after the end was reached", "[file_input]")
+{
+    ProcessorGraph graph(1);
+    FileInputNode node(graph, writeWav("late.wav", ramp()).c_str(), 1, 44100);
+    float out[kFrames * 2];
+    node.process(out, nullptr, kFrames * 2);
+    node.setLooping(true);
+    node.process(out, nullptr, kFrames);
+    REQUIRE(out[0] == Catch::Approx(expected(0)));
+    REQUIRE(out[kFrames - 1] == Catch::Approx(expected(kFrames - 1)));
 }

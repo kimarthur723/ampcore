@@ -4,6 +4,7 @@ include(CMakePackageConfigHelpers)
 add_library(ampcore_core STATIC)
 target_sources(ampcore_core PUBLIC FILE_SET CXX_MODULES FILES
   node_base.cppm
+  ramp.cppm
   processor_graph.cppm
   audio_engine.cppm
   source_node.cppm

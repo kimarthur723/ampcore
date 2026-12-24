@@ -128,12 +128,13 @@ public:
     }
 
 private:
-    void convolve(float* pOutput, const float* pInput, std::size_t n, float mix);
-    void overlapAdd(float* pOutput, const float* pInput, std::size_t n, float mix,
+    void convolve(float* pOutput, const float* pInput, std::size_t n, float mix, float mixStep);
+    void overlapAdd(float* pOutput, const float* pInput, std::size_t n, float mix, float mixStep,
                     ma_uint32 ch, float detail::cpx::* part);
 
     ma_uint32 channels_;
     std::atomic<float> mix_{1.0f};
+    float lastMix_ = -1.0f; // audio thread only
 
     std::mutex irMutex_;
 
@@ -157,6 +158,8 @@ CabinetNode::CabinetNode(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 ma
 
 bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
 {
+    if (sampleRate == 0) return false;
+
     ma_decoder_config decoderConfig = ma_decoder_config_init(
         ma_format_f32, 1, sampleRate);
 
@@ -164,6 +167,10 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
     ma_result result = ma_decoder_init_file(wavPath, &decoderConfig, &decoder);
     if (result != MA_SUCCESS)
         return false;
+
+    // the rate of the file, before the decoder converts it
+    ma_uint32 fileRate = 0;
+    ma_data_source_get_data_format(decoder.pBackend, nullptr, nullptr, &fileRate, nullptr, 0);
 
     // IRs are capped at 10 s. That is a sanity limit, not a promise: the whole ir
     // is one fft, so the cost of a block grows with its length.
@@ -178,6 +185,12 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
         return false;
 
     irData.resize(static_cast<std::size_t>(framesRead));
+
+    // Resampled to twice the rate, an ir has twice as many taps to add up. Undo
+    // that, so a cabinet is as loud at any engine rate.
+    if (fileRate != 0)
+        for (float& tap : irData)
+            tap *= static_cast<float>(fileRate) / static_cast<float>(sampleRate);
 
     std::size_t irLen = irData.size();
     std::size_t fftSize = detail::nextPow2(maxBlockSize_ + irLen);
@@ -220,11 +233,16 @@ void CabinetNode::process(float* pOutput, const float* pInput,
         return;
     }
 
-    float mix = mix_.load(std::memory_order_relaxed);
+    float from = lastMix_;
+    float to = inRange(mix_.load(std::memory_order_relaxed), 0.0f, 1.0f);
+    if (from < 0.0f) from = to; // first block
+    lastMix_ = to;
+    float step = (to - from) / static_cast<float>(frameCount > 0 ? frameCount : 1);
     while (frameCount > 0)
     {
         ma_uint32 n = frameCount < maxBlockSize_ ? frameCount : maxBlockSize_;
-        convolve(pOutput, pInput, n, mix);
+        convolve(pOutput, pInput, n, from, step);
+        from += step * static_cast<float>(n);
         pOutput += n * channels_;
         pInput += n * channels_;
         frameCount -= n;
@@ -233,7 +251,7 @@ void CabinetNode::process(float* pOutput, const float* pInput,
 
 // Overlap-add. The ir is real, so one complex fft carries two channels, one in
 // the real part and one in the imaginary part.
-void CabinetNode::convolve(float* pOutput, const float* pInput, std::size_t n, float mix)
+void CabinetNode::convolve(float* pOutput, const float* pInput, std::size_t n, float mix, float mixStep)
 {
     for (ma_uint32 ch = 0; ch < channels_; ch += 2)
     {
@@ -249,18 +267,19 @@ void CabinetNode::convolve(float* pOutput, const float* pInput, std::size_t n, f
             freqBuf_[i] *= irSpectrum_[i];
         detail::fft<true>(freqBuf_, twiddles_);
 
-        overlapAdd(pOutput, pInput, n, mix, ch, &detail::cpx::re);
-        if (pair) overlapAdd(pOutput, pInput, n, mix, ch + 1, &detail::cpx::im);
+        overlapAdd(pOutput, pInput, n, mix, mixStep, ch, &detail::cpx::re);
+        if (pair) overlapAdd(pOutput, pInput, n, mix, mixStep, ch + 1, &detail::cpx::im);
     }
 }
 
-void CabinetNode::overlapAdd(float* pOutput, const float* pInput, std::size_t n, float mix,
+void CabinetNode::overlapAdd(float* pOutput, const float* pInput, std::size_t n, float mix, float mixStep,
                              ma_uint32 ch, float detail::cpx::* part)
 {
     auto& ov = overlapBuf_[ch];
 
     for (std::size_t i = 0; i < n; ++i)
     {
+        mix += mixStep;
         float wet = freqBuf_[i].*part + ov[i];
         float dry = pInput[i * channels_ + ch];
         pOutput[i * channels_ + ch] = dry * (1.0f - mix) + wet * mix;

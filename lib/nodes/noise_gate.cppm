@@ -2,7 +2,6 @@ module;
 #include "miniaudio.h"
 #include <atomic>
 #include <cmath>
-#include <vector>
 
 export module noise_gate;
 
@@ -10,6 +9,7 @@ import node_base;
 import processor_graph;
 import effect_node;
 
+// All channels open and close together, so the stereo image stays put.
 export class NoiseGate : public EffectNode
 {
 public:
@@ -58,8 +58,8 @@ private:
     std::atomic<float> threshold_;  // dB, -80 to 0
     std::atomic<float> attack_;     // seconds, 0.0001 to 0.1
     std::atomic<float> release_;    // seconds, 0.001 to 1.0
-    std::vector<float> envelope_;   // per-channel envelope follower state
-    std::vector<float> gateGain_;   // per-channel smoothed gate gain
+    float envelope_ = 0.0f;         // level of the loudest channel
+    float gateGain_ = 0.0f;         // smoothed gate gain
 };
 
 NoiseGate::NoiseGate(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sampleRate,
@@ -70,9 +70,8 @@ NoiseGate::NoiseGate(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sample
     , threshold_(thresholdDb)
     , attack_(attack)
     , release_(release)
-    , envelope_(channels, 0.0f)
-    , gateGain_(channels, 0.0f)
 {
+    requireValidSampleRate(sampleRate);
 }
 
 void NoiseGate::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
@@ -86,33 +85,28 @@ void NoiseGate::process(float* pOutput, const float* pInput, ma_uint32 frameCoun
     float attackCoeff  = std::exp(-1.0f / (attackSec * sr));
     float releaseCoeff = std::exp(-1.0f / (releaseSec * sr));
 
+    float env = envelope_;
+    float gain = gateGain_;
+
     for (ma_uint32 f = 0; f < frameCount; ++f)
     {
+        const float* in = pInput + f * channels_;
+        float* out = pOutput + f * channels_;
+
+        // Envelope follower
+        float level = framePeak(in, channels_);
+        env = level + (level > env ? attackCoeff : releaseCoeff) * (env - level);
+
+        // Gate gain: open (1.0) when above threshold, close (0.0) when below,
+        // smoothed with attack/release
+        float target = (env >= thresholdLin) ? 1.0f : 0.0f;
+        gain = target + (target > gain ? attackCoeff : releaseCoeff) * (gain - target);
+
         for (ma_uint32 ch = 0; ch < channels_; ++ch)
-        {
-            ma_uint32 i = f * channels_ + ch;
-            float absVal = std::fabs(pInput[i]);
-
-            // Envelope follower
-            float env = envelope_[ch];
-            if (absVal > env)
-                env = absVal + attackCoeff * (env - absVal);
-            else
-                env = absVal + releaseCoeff * (env - absVal);
-            envelope_[ch] = env;
-
-            // Gate gain: open (1.0) when above threshold, close (0.0) when below
-            float targetGain = (env >= thresholdLin) ? 1.0f : 0.0f;
-
-            // Smooth the gate gain with attack/release
-            float gain = gateGain_[ch];
-            if (targetGain > gain)
-                gain = targetGain + attackCoeff * (gain - targetGain);
-            else
-                gain = targetGain + releaseCoeff * (gain - targetGain);
-            gateGain_[ch] = gain;
-
-            pOutput[i] = pInput[i] * gain;
-        }
+            out[ch] = in[ch] * gain;
     }
+
+    // out-of-range times could leave these bad for good
+    envelope_ = std::isfinite(env) ? env : 0.0f;
+    gateGain_ = std::isfinite(gain) ? gain : 0.0f;
 }

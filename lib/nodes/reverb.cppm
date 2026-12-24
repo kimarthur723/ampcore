@@ -7,6 +7,7 @@ module;
 export module reverb;
 
 import node_base;
+import ramp;
 import processor_graph;
 import effect_node;
 
@@ -141,6 +142,7 @@ private:
         AllpassFilter allpasses[4];
     };
     std::vector<ChannelState> channelStates_;
+    Ramp mixRamp_;
 };
 
 Reverb::Reverb(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sampleRate,
@@ -153,6 +155,8 @@ Reverb::Reverb(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sampleRate,
     , mix_(mix)
     , channelStates_(channels)
 {
+    requireValidSampleRate(sampleRate);
+
     float srScale = static_cast<float>(sampleRate_) / 44100.0f;
 
     for (ma_uint32 ch = 0; ch < channels; ++ch)
@@ -176,24 +180,29 @@ Reverb::Reverb(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 sampleRate,
 
 void Reverb::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
 {
-    float roomSize = roomSize_.load(std::memory_order_relaxed);
-    float damping  = damping_.load(std::memory_order_relaxed);
-    float mix      = mix_.load(std::memory_order_relaxed);
+    float roomSize = inRange(roomSize_.load(std::memory_order_relaxed), 0.0f, 1.0f);
+    float damping  = inRange(damping_.load(std::memory_order_relaxed), 0.0f, 1.0f);
+    mixRamp_.begin(inRange(mix_.load(std::memory_order_relaxed), 0.0f, 1.0f), frameCount);
 
     // Freeverb scaling
     constexpr float roomScale  = 0.28f;
     constexpr float roomOffset = 0.7f;
+    constexpr float dampScale  = 0.4f;
+    constexpr float wetScale   = 3.0f;
     float feedback = roomSize * roomScale + roomOffset;
-    float damp1    = damping;
-    float damp2    = 1.0f - damping;
+    // the exponent keeps the decay of the highs the same at any sample rate
+    float damp1    = std::pow(dampScale * damping, 44100.0f / static_cast<float>(sampleRate_));
+    float damp2    = 1.0f - damp1;
     constexpr float fixedGain = 0.015f;
 
     for (ma_uint32 f = 0; f < frameCount; ++f)
     {
+        float mix = mixRamp_.next();
         for (ma_uint32 ch = 0; ch < channels_; ++ch)
         {
             ma_uint32 i = f * channels_ + ch;
-            float input = pInput[i] * fixedGain;
+            // a bad sample would circulate forever
+            float input = std::isfinite(pInput[i]) ? pInput[i] * fixedGain : 0.0f;
             float wet = 0.0f;
 
             // Sum 8 parallel comb filters
@@ -204,7 +213,7 @@ void Reverb::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
             for (int a = 0; a < 4; ++a)
                 wet = channelStates_[ch].allpasses[a].process(wet);
 
-            pOutput[i] = pInput[i] * (1.0f - mix) + wet * mix;
+            pOutput[i] = pInput[i] * (1.0f - mix) + wet * wetScale * mix;
         }
     }
 }

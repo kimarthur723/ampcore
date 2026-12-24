@@ -126,3 +126,29 @@ TEST_CASE("Cabinet mix blends dry and wet", "[cabinet]")
     cab.process(out, in, 4);
     for (float v : out) REQUIRE(v == Catch::Approx(0.5f + 0.5f * (16384.0f / 32768.0f)).margin(1e-5f));
 }
+
+TEST_CASE("Cabinet is as loud at any engine sample rate", "[cabinet]")
+{
+    std::vector<int16_t> ir(480);
+    for (std::size_t i = 0; i < ir.size(); ++i)
+        ir[i] = static_cast<int16_t>(8000 * std::exp(-0.01 * i));
+    auto path = writeWav("ampcore_ir_48k.wav", ir, 48000);
+
+    auto gain = [&](unsigned rate) {
+        ProcessorGraph graph(1);
+        CabinetNode cab(graph, 1);
+        REQUIRE(cab.loadIR(path.c_str(), rate));
+        std::vector<float> in(4096, 0.01f), out(4096);
+        cab.process(out.data(), in.data(), 4096);
+        return out.back() / 0.01f;
+    };
+    REQUIRE(gain(44100) == Catch::Approx(gain(48000)).epsilon(0.02));
+    REQUIRE(gain(96000) == Catch::Approx(gain(48000)).epsilon(0.02));
+}
+
+TEST_CASE("Cabinet refuses a sample rate of 0", "[cabinet]")
+{
+    ProcessorGraph graph(1);
+    CabinetNode cab(graph, 1);
+    REQUIRE_FALSE(cab.loadIR(writeWav("ampcore_ir_unit.wav", {32767}).c_str(), 0));
+}

@@ -23,7 +23,7 @@ public:
                  ma_uint32 frameCount) override;
 
     // when true, seeks back to the start on EOF instead of going silent
-    void setLooping(bool loop) { looping_.store(loop, std::memory_order_relaxed); }
+    void setLooping(bool loop);
     bool isLooping() const { return looping_.load(std::memory_order_relaxed); }
 
 private:
@@ -69,40 +69,30 @@ FileInputNode::~FileInputNode()
     }
 }
 
+// The file loops underneath the decoder's resampler. Seeking the decoder itself
+// would reset the resampler and click at every wrap.
+void FileInputNode::setLooping(bool loop)
+{
+    looping_.store(loop, std::memory_order_relaxed);
+    ma_data_source_set_looping(decoder_.pBackend, loop ? MA_TRUE : MA_FALSE);
+}
+
 void FileInputNode::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
 {
     (void)pInput;
 
     ma_uint32 channels = decoder_.outputChannels;
-    ma_uint64 totalRead = 0;
-    bool justWrapped = false;
+    ma_uint64 framesRead = 0;
 
-    while (totalRead < frameCount)
+    // one read gives up after two wraps, which a very short file needs more of
+    while (framesRead < frameCount)
     {
-        ma_uint64 framesRead = 0;
-        ma_decoder_read_pcm_frames(
-            &decoder_, pOutput + totalRead * channels, frameCount - totalRead, &framesRead);
-        totalRead += framesRead;
-
-        if (framesRead > 0)
-        {
-            justWrapped = false;
-            continue;
-        }
-
-        // EOF: wrap around if looping, otherwise leave the rest silent.
-        // A zero-frame read right after a wrap means the file is empty —
-        // bail rather than spin on the audio thread.
-        if (!looping_.load(std::memory_order_relaxed) || justWrapped ||
-            ma_decoder_seek_to_pcm_frame(&decoder_, 0) != MA_SUCCESS)
-            break;
-
-        justWrapped = true;
+        ma_uint64 n = 0;
+        ma_decoder_read_pcm_frames(&decoder_, pOutput + framesRead * channels, frameCount - framesRead, &n);
+        if (n == 0) break; // the end, or an empty file
+        framesRead += n;
     }
 
-    if (totalRead < frameCount)
-    {
-        std::memset(pOutput + totalRead * channels, 0,
-                    (frameCount - totalRead) * channels * sizeof(float));
-    }
+    std::memset(pOutput + framesRead * channels, 0,
+                (frameCount - framesRead) * channels * sizeof(float));
 }

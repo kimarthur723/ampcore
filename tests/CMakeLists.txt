@@ -13,6 +13,7 @@ add_executable(ampcore_tests
   test_graph_registry.cpp
   test_cabinet.cpp
   test_nodes.cpp
+  test_effects.cpp
   test_threads.cpp
 )
 target_link_libraries(ampcore_tests PRIVATE ampcore_core Catch2::Catch2WithMain)

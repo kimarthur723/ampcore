@@ -10,11 +10,15 @@ module;
 export module delay;
 
 import node_base;
+import ramp;
 import processor_graph;
 import effect_node;
 
 // The buffer holds this much unless the node is created with a longer delay.
 inline constexpr float kMaxDelaySeconds = 2.0f;
+
+// At 1 the echoes never decay, and new input piles up on top of them.
+inline constexpr float kMaxFeedback = 0.95f;
 
 export class Delay : public EffectNode
 {
@@ -34,7 +38,7 @@ public:
     ParameterInfo getParameterInfo(int index) const override
     {
         switch (index) {
-            case 0: return {"feedback", 0.0f, 1.0f, 0.4f, ""};
+            case 0: return {"feedback", 0.0f, kMaxFeedback, 0.4f, ""};
             case 1: return {"mix", 0.0f, 1.0f, 0.5f, ""};
             case 2: return {"time", 0.001f, maxSeconds_, 0.5f, "s"};
             default: return {"", 0, 0, 0, ""};
@@ -72,6 +76,10 @@ private:
     std::atomic<float> time_;
     std::atomic<float> feedback_;
     std::atomic<float> mix_;
+
+    ma_uint32 lastDelay_ = 0; // frames, 0 before the first block
+    Ramp feedbackRamp_;
+    Ramp mixRamp_;
 };
 
 ma_uint32 Delay::capacityFrames(float maxSeconds, ma_uint32 sampleRate, ma_uint32 channels)
@@ -111,19 +119,41 @@ ma_uint32 Delay::delayFrames() const
 void Delay::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
 {
     ma_uint32 bufferSize = static_cast<ma_uint32>(buffer_.size());
-    ma_uint32 readPos = writePos_ + bufferSize - delayFrames() * channels_;
-    if (readPos >= bufferSize) readPos -= bufferSize;
-    float feedback = feedback_.load(std::memory_order_relaxed);
-    float mix = mix_.load(std::memory_order_relaxed);
+    auto readPosition = [&](ma_uint32 delay) {
+        ma_uint32 pos = writePos_ + bufferSize - delay * channels_;
+        return pos >= bufferSize ? pos - bufferSize : pos;
+    };
 
-    for (ma_uint32 i = 0; i < frameCount * channels_; ++i)
+    // a new delay time fades from the old echo to the new one over the block
+    ma_uint32 delay = delayFrames();
+    if (lastDelay_ == 0) lastDelay_ = delay;
+    ma_uint32 newPos = readPosition(delay);
+    ma_uint32 oldPos = readPosition(lastDelay_);
+    float fade = delay == lastDelay_ ? 1.0f : 0.0f;
+    float fadeStep = delay == lastDelay_ ? 0.0f : 1.0f / static_cast<float>(frameCount);
+    lastDelay_ = delay;
+
+    feedbackRamp_.begin(inRange(feedback_.load(std::memory_order_relaxed), 0.0f, kMaxFeedback), frameCount);
+    mixRamp_.begin(inRange(mix_.load(std::memory_order_relaxed), 0.0f, 1.0f), frameCount);
+
+    for (ma_uint32 f = 0; f < frameCount; ++f)
     {
-        // read before write: at full length both positions are the same
-        float delayed = buffer_[readPos];
-        buffer_[writePos_] = pInput[i] + delayed * feedback;
-        pOutput[i] = pInput[i] * (1.0f - mix) + delayed * mix;
+        float feedback = feedbackRamp_.next();
+        float mix = mixRamp_.next();
+        fade += fadeStep;
 
-        if (++readPos == bufferSize) readPos = 0;
-        if (++writePos_ == bufferSize) writePos_ = 0;
+        for (ma_uint32 ch = 0; ch < channels_; ++ch)
+        {
+            ma_uint32 i = f * channels_ + ch;
+            // read before write: at full length both positions are the same
+            float delayed = buffer_[newPos] * fade + buffer_[oldPos] * (1.0f - fade);
+            float next = pInput[i] + delayed * feedback;
+            buffer_[writePos_] = std::isfinite(next) ? next : 0.0f; // or it repeats forever
+            pOutput[i] = pInput[i] * (1.0f - mix) + delayed * mix;
+
+            if (++newPos == bufferSize) newPos = 0;
+            if (++oldPos == bufferSize) oldPos = 0;
+            if (++writePos_ == bufferSize) writePos_ = 0;
+        }
     }
 }
