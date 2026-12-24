@@ -29,7 +29,7 @@ The [pedalboard demo](demo/pedalboard/README.md) does exactly that: drag, bypass
 
 ### C++ behind a C API
 
-The library is C++23 internally, exposed through a C API. The C ABI is stable and allows interop with supported languages. Callers only see `AmpcoreNode` handles and `AmpcoreResult` error codes.
+The library is C++23 internally, exposed through a C API. The C ABI is stable within a minor version and allows interop with supported languages. Callers only see `AmpcoreNode` handles and `AmpcoreResult` error codes.
 
 ### Lock-free graph rewiring
 
@@ -56,10 +56,19 @@ cmake --build build
 
 `demo/main.cpp` is a small C API example. The [pedalboard](demo/pedalboard/README.md) uses the Python bindings in `demo/pybind/`, which are built if pybind11 is installed.
 
+The tests download Catch2; `-DAMPCORE_BUILD_TESTS=OFF` skips them.
+
 Install:
 
 ```sh
 cmake --install build --prefix /usr/local
+```
+
+and use it from another CMake project:
+
+```cmake
+find_package(ampcore REQUIRED)
+target_link_libraries(app PRIVATE ampcore::ampcore_capi)
 ```
 
 ## Usage
@@ -70,6 +79,8 @@ cmake --install build --prefix /usr/local
 AmpcoreNode graph, engine;
 ampcore_graph_create(2, &graph);
 ampcore_engine_create(graph, 44100, &engine);
+// create and connect nodes, see below
+
 ampcore_engine_start(engine);
 
 // ...
@@ -90,7 +101,7 @@ ampcore_graph_connect(graph, fuzz, delay);
 ampcore_graph_connect_to_output(graph, delay);
 ```
 
-Rewire while the engine is running:
+`ampcore_graph_connect` and `ampcore_graph_connect_to_output` are for a stopped engine. While it runs, use the `post_` versions:
 
 ```c
 ampcore_graph_post_connect(graph, fuzz, delay);

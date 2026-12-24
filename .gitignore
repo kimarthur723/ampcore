@@ -13,6 +13,7 @@ main
 demo/pybind/*.so
 __pycache__/
 *.py[cod]
+.venv/
 
 # macOS
 .DS_Store

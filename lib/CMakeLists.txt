@@ -33,6 +33,12 @@ target_include_directories(ampcore_capi PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(ampcore_capi PRIVATE ampcore_core)
+add_library(ampcore::ampcore_capi ALIAS ampcore_capi) # same name as in the installed package
+# until 1.0 every minor version may change the ABI
+set_target_properties(ampcore_capi PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+)
 if(UNIX AND NOT APPLE)
     # don't export miniaudio's symbols: they would clash with a host's own copy
     target_link_options(ampcore_capi PRIVATE "LINKER:--exclude-libs,ALL")
@@ -62,7 +68,7 @@ configure_package_config_file(
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/ampcoreConfigVersion.cmake"
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion
+    COMPATIBILITY SameMinorVersion
 )
 
 install(FILES

@@ -61,6 +61,11 @@ AmpcoreResult ampcore_graph_post_disconnect(AmpcoreNode graph, AmpcoreNode node)
 AmpcoreResult ampcore_graph_post_remove(AmpcoreNode graph, AmpcoreNode node);
 AmpcoreNode   ampcore_graph_collect(AmpcoreNode graph);
 
+/* Renders interleaved audio without a device, and applies queued commands first.
+   Only while no engine is running this graph. With frames = 0 it just applies the
+   commands, which nothing else does while the engine is stopped. */
+AmpcoreResult ampcore_graph_read(AmpcoreNode graph, float* out, uint32_t frames);
+
 /* The graph's nodes, except file inputs. type may be NULL; the string is valid
    until a node is created, removed or destroyed. */
 int           ampcore_graph_get_node_count(AmpcoreNode graph);
@@ -178,14 +183,18 @@ float     ampcore_meter_get_peak(AmpcoreNode node, uint32_t channel);
 int       ampcore_node_get_parameter_count(AmpcoreNode node);
 AmpcoreResult ampcore_node_get_parameter_info(AmpcoreNode node, int index, AmpcoreParameterInfo* out);
 float     ampcore_node_get_parameter_value(AmpcoreNode node, int index);
+/* value is clamped to the parameter's range; AMPCORE_ERROR_INVALID_ARG for nan or inf */
 AmpcoreResult ampcore_node_set_parameter_value(AmpcoreNode node, int index, float value);
 
 /* ── Presets ─────────────────────────────────────────────────────────────── */
 AmpcoreResult ampcore_preset_save(AmpcoreNode graph, const char* path);
 /* File inputs are not part of presets, and a cabinet's impulse response has to be
    loaded again. Loading destroys all other nodes of the graph and creates new
-   ones, which the caller owns: get them with ampcore_graph_get_node. An audio
-   input is kept, so its handle stays valid and the engine keeps using it. */
+   ones, which the caller owns: get them with ampcore_graph_get_node. The first audio
+   input created is kept, so its handle stays valid and the engine keeps using it;
+   any other must not be the engine's input.
+   AMPCORE_ERROR_QUEUE_FULL if posted commands are still waiting: try again after
+   the next block, or call ampcore_graph_read if the engine is stopped. */
 AmpcoreResult ampcore_preset_load(AmpcoreNode graph, const char* path, uint32_t sample_rate);
 
 #ifdef __cplusplus

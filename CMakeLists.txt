@@ -13,13 +13,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(miniaudio_headers INTERFACE)
 target_include_directories(miniaudio_headers INTERFACE vendor)
 
-option(AMPCORE_BUILD_TESTS "Build ampcore tests" ON)
+option(AMPCORE_BUILD_TESTS "Build ampcore tests" ${PROJECT_IS_TOP_LEVEL})
 if(AMPCORE_BUILD_TESTS)
     enable_testing()
 endif()
 
 add_subdirectory(lib)
-add_subdirectory(demo)
+if(PROJECT_IS_TOP_LEVEL)
+    add_subdirectory(demo)
+endif()
 
 if(AMPCORE_BUILD_TESTS)
     add_subdirectory(tests)

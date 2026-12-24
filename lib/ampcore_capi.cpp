@@ -1,5 +1,7 @@
 #include "ampcore_capi.h"
 #include "miniaudio.h"
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -133,6 +135,17 @@ AmpcoreNode ampcore_graph_collect(AmpcoreNode graph)
 {
     if (!graph) return nullptr;
     return static_cast<ProcessorGraph*>(graph)->collectOne();
+}
+
+AmpcoreResult ampcore_graph_read(AmpcoreNode graph, float* out, uint32_t frames)
+{
+    if (!graph || (!out && frames > 0)) return AMPCORE_ERROR_NULL_ARG;
+    auto* g = static_cast<ProcessorGraph*>(graph);
+    ma_uint32 read = g->read(out, frames);
+    if (read < frames)
+        std::fill(out + static_cast<std::size_t>(read) * g->getChannels(),
+                  out + static_cast<std::size_t>(frames) * g->getChannels(), 0.0f);
+    return AMPCORE_OK;
 }
 
 int ampcore_graph_get_node_count(AmpcoreNode graph)
@@ -788,8 +801,10 @@ AmpcoreResult ampcore_node_set_parameter_value(AmpcoreNode node, int index, floa
     if (!node) return AMPCORE_ERROR_NULL_ARG;
     if (index < 0 || index >= as_node(node)->getParameterCount())
         return AMPCORE_ERROR_INVALID_ARG;
+    if (!std::isfinite(value)) return AMPCORE_ERROR_INVALID_ARG;
     try {
-        as_node(node)->setParameterValue(index, value);
+        ParameterInfo info = as_node(node)->getParameterInfo(index);
+        as_node(node)->setParameterValue(index, inRange(value, info.min_value, info.max_value));
         return AMPCORE_OK;
     } catch (...) {
         return AMPCORE_ERROR_UNKNOWN;
@@ -841,6 +856,7 @@ AmpcoreResult ampcore_preset_load(AmpcoreNode graph, const char* path, uint32_t 
 {
     if (!graph || !path) return AMPCORE_ERROR_NULL_ARG;
     if (sample_rate == 0) return AMPCORE_ERROR_INVALID_ARG;
+    if (static_cast<ProcessorGraph*>(graph)->hasPendingCommands()) return AMPCORE_ERROR_QUEUE_FULL;
     try {
         std::FILE* f = std::fopen(path, "rb");
         if (!f) return AMPCORE_ERROR_FILE_NOT_FOUND;
