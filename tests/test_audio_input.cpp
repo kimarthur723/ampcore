@@ -9,7 +9,7 @@ import primitives;
 TEST_CASE("audio input feeds a device block larger than miniaudio's chunk size", "[audio_input]")
 {
     constexpr int channels = 2;
-    constexpr int frames = 1100; // read as 480 + 480 + 140 behind an effect
+    constexpr int frames = 1100; // read as 1024 + 76 behind an effect
 
     ProcessorGraph graph(channels);
     AudioInputNode input(graph, channels);

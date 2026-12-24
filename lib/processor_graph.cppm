@@ -4,7 +4,12 @@ module;
 #include <string>
 #include <vector>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <xmmintrin.h>
+#define AMPCORE_FLUSH_DENORMALS_X86
+#endif
 
 export module processor_graph;
 
@@ -23,6 +28,8 @@ class SPSCQueue
     std::atomic<size_t> tail_{0};
 
 public:
+    static constexpr size_t capacity = N - 1;
+
     bool push(const T& val)
     {
         size_t tail = tail_.load(std::memory_order_relaxed);
@@ -48,6 +55,20 @@ public:
         return true;
     }
 
+    // like pop, but the slot counts as occupied until fn has returned
+    template<typename Fn>
+    bool consume(Fn&& fn)
+    {
+        size_t head = head_.load(std::memory_order_relaxed);
+
+        if (head == tail_.load(std::memory_order_acquire))
+            return false; // empty
+
+        fn(buffer_[head]);
+        head_.store((head + 1) & (N - 1), std::memory_order_release);
+        return true;
+    }
+
     bool empty() const
     {
         return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire);
@@ -60,6 +81,31 @@ struct GraphCommand
     Type type;
     NodeBase* a;
     NodeBase* b; // null for ConnectToOutput and Remove
+};
+
+// Decaying tails end in denormals, which are up to 100x slower to compute with.
+// miniaudio flushes them to zero in the device callback; this covers offline
+// reads too, and restores the caller's mode afterwards.
+class DenormalGuard
+{
+public:
+#if defined(AMPCORE_FLUSH_DENORMALS_X86)
+    DenormalGuard() : saved_(_mm_getcsr()) { _mm_setcsr(saved_ | 0x8040); }
+    ~DenormalGuard() { _mm_setcsr(saved_); }
+private:
+    unsigned saved_;
+#elif defined(__aarch64__) && defined(__GNUC__)
+    DenormalGuard()
+    {
+        __asm__ volatile("mrs %0, fpcr" : "=r"(saved_));
+        __asm__ volatile("msr fpcr, %0" : : "r"(saved_ | (1ull << 24)));
+    }
+    ~DenormalGuard() { __asm__ volatile("msr fpcr, %0" : : "r"(saved_)); }
+private:
+    unsigned long long saved_;
+#else
+    DenormalGuard() {}
+#endif
 };
 
 export class ProcessorGraph
@@ -80,15 +126,20 @@ public:
     // drains command queue then reads; called by audio thread
     ma_uint32 read(float* output, ma_uint32 frameCount);
 
+    // All four connect calls throw std::invalid_argument for an edge that can't
+    // exist: different channel counts, a node into itself, or into a source.
+
     // immediate — safe to call before engine starts
     void connect(NodeBase* from, NodeBase* to);
     void connectToOutput(NodeBase* node);
 
-    // thread-safe — enqueue mutations for the audio thread to apply
+    // thread-safe — enqueue mutations for the audio thread to apply; false if
+    // the queue is full. A node named here must stay alive until the audio
+    // thread has applied the command: postRemove it and wait for collectGarbage.
     bool postConnect(NodeBase* from, NodeBase* to);
     bool postConnectToOutput(NodeBase* node);
     bool postDisconnect(NodeBase* node); // detaches node without destroying it
-    bool postRemove(NodeBase* node);    // detaches node and queues it for collection
+    bool postRemove(NodeBase* node);    // also false if too many removed nodes are uncollected
 
     // node registry — registered nodes are serialized; connections between them
     // are recorded by connect/post* and dropped by postDisconnect/postRemove
@@ -116,19 +167,27 @@ public:
     std::string serializeToJson() const;
 
     // replaces registered nodes only; fails without side effects on bad json
-    // or pending commands. detach blocks until the audio thread is done with
-    // the node, so this is live-safe but stalls the caller briefly
+    // or pending commands. An existing "AudioInput" node is kept and reused,
+    // because the engine holds a pointer to it. detach blocks until the audio
+    // thread is done with the node, so this is live-safe but stalls the caller
+    // briefly
     bool loadFromJson(const std::string& json,
                       CreateNodeFn createNode,
                       DestroyNodeFn destroyNode,
                       void* user = nullptr);
 
     // call from GUI thread to reclaim nodes removed via postRemove
+    NodeBase* collectOne() // nullptr if there are none
+    {
+        NodeBase* node = nullptr;
+        if (gcQueue_.pop(node)) --uncollected_;
+        return node;
+    }
+
     template<typename Fn>
     void collectGarbage(Fn&& fn)
     {
-        NodeBase* node;
-        while (gcQueue_.pop(node))
+        while (NodeBase* node = collectOne())
             fn(node);
     }
 
@@ -148,8 +207,11 @@ private:
 
     SPSCQueue<GraphCommand, 64> commandQueue_; // GUI -> audio
     SPSCQueue<NodeBase*, 64>    gcQueue_;      // audio -> GUI
+    size_t uncollected_ = 0; // removed but not collected; GUI thread only
 
     void drainCommands();
+    static bool canConnect(NodeBase* from, ma_node* to);
+    static void requireConnectable(NodeBase* from, ma_node* to);
     void recordConnection(NodeBase* from, NodeBase* to, bool toOutput);
     void dropConnectionsFrom(NodeBase* node);
     static void onNodeDestroyed(void* ctx, NodeBase* node);
@@ -199,8 +261,9 @@ ma_uint32 ProcessorGraph::getChannels() const
 
 void ProcessorGraph::drainCommands()
 {
-    GraphCommand cmd;
-    while (commandQueue_.pop(cmd))
+    // a command leaves the queue only once applied, so hasPendingCommands()
+    // stays true while its nodes are in use
+    auto apply = [this](const GraphCommand& cmd)
     {
         switch (cmd.type)
         {
@@ -218,17 +281,35 @@ void ProcessorGraph::drainCommands()
 
             case GraphCommand::Type::Remove:
                 ma_node_detach_output_bus(cmd.a->getNode(), 0);
-                gcQueue_.push(cmd.a);
+                gcQueue_.push(cmd.a); // has room, see postRemove
                 break;
         }
-    }
+    };
+    while (commandQueue_.consume(apply)) {}
+}
+
+bool ProcessorGraph::canConnect(NodeBase* from, ma_node* to)
+{
+    ma_node* node = from->getNode();
+    return node != to &&
+           ma_node_get_output_bus_count(node) > 0 &&
+           ma_node_get_input_bus_count(to) > 0 &&
+           ma_node_get_output_channels(node, 0) == ma_node_get_input_channels(to, 0);
+}
+
+void ProcessorGraph::requireConnectable(NodeBase* from, ma_node* to)
+{
+    if (!canConnect(from, to))
+        throw std::invalid_argument(
+            "Can't connect these nodes: channel counts differ, or the target takes no input");
 }
 
 ma_uint32 ProcessorGraph::read(float* output, ma_uint32 frameCount)
 {
+    DenormalGuard denormals;
     drainCommands();
 
-    ma_uint64 framesRead;
+    ma_uint64 framesRead = 0;
     ma_node_graph_read_pcm_frames(&graph_, output, frameCount, &framesRead);
 
     return static_cast<ma_uint32>(framesRead);
@@ -236,18 +317,21 @@ ma_uint32 ProcessorGraph::read(float* output, ma_uint32 frameCount)
 
 void ProcessorGraph::connect(NodeBase* from, NodeBase* to)
 {
+    requireConnectable(from, to->getNode());
     ma_node_attach_output_bus(from->getNode(), 0, to->getNode(), 0);
     recordConnection(from, to, false);
 }
 
 void ProcessorGraph::connectToOutput(NodeBase* node)
 {
-    ma_node_attach_output_bus(node->getNode(), 0, ma_node_graph_get_endpoint(&graph_), 0);
+    requireConnectable(node, getEndpoint());
+    ma_node_attach_output_bus(node->getNode(), 0, getEndpoint(), 0);
     recordConnection(node, nullptr, true);
 }
 
 bool ProcessorGraph::postConnect(NodeBase* from, NodeBase* to)
 {
+    requireConnectable(from, to->getNode());
     if (!commandQueue_.push({ GraphCommand::Type::Connect, from, to }))
         return false;
     recordConnection(from, to, false);
@@ -256,6 +340,7 @@ bool ProcessorGraph::postConnect(NodeBase* from, NodeBase* to)
 
 bool ProcessorGraph::postConnectToOutput(NodeBase* node)
 {
+    requireConnectable(node, getEndpoint());
     if (!commandQueue_.push({ GraphCommand::Type::ConnectToOutput, node, nullptr }))
         return false;
     recordConnection(node, nullptr, true);
@@ -272,8 +357,12 @@ bool ProcessorGraph::postDisconnect(NodeBase* node)
 
 bool ProcessorGraph::postRemove(NodeBase* node)
 {
+    // the audio thread can't wait for room in the gc queue, so make sure of it here
+    if (uncollected_ == decltype(gcQueue_)::capacity)
+        return false;
     if (!commandQueue_.push({ GraphCommand::Type::Remove, node, nullptr }))
         return false;
+    ++uncollected_;
     unregisterNode(node);
     return true;
 }
@@ -364,6 +453,7 @@ std::string ProcessorGraph::serializeToJson() const
         {
             ParameterInfo info = rn.node->getParameterInfo(i);
             float val = rn.node->getParameterValue(i);
+            if (!std::isfinite(val)) val = info.default_value; // not valid in json
             pn.params.push_back({info.name, val});
         }
         nodes.push_back(std::move(pn));
@@ -395,14 +485,32 @@ bool ProcessorGraph::loadFromJson(const std::string& json,
     if (hasPendingCommands())
         return false;
 
+    // the engine writes to its input node directly; keep that node
+    const std::string inputType = "AudioInput";
+    NodeBase* liveInput = nullptr;
+    for (const auto& rn : registeredNodes_)
+        if (!liveInput && rn.typeName == inputType) liveInput = rn.node;
+    bool reused = false;
+
     std::vector<RegisteredNode> created;
     auto destroyCreated = [&]() {
-        for (auto& rn : created) destroyNode(rn.node, user);
+        for (auto& rn : created)
+            if (rn.node != liveInput) destroyNode(rn.node, user);
     };
 
     for (const auto& pn : nodes)
     {
-        NodeBase* node = createNode(pn.type, *this, user);
+        NodeBase* node = nullptr;
+        if (liveInput && !reused && pn.type == inputType)
+        {
+            node = liveInput;
+            reused = true;
+        }
+        else
+        {
+            try { node = createNode(pn.type, *this, user); }
+            catch (...) { destroyCreated(); throw; }
+        }
         if (!node) { destroyCreated(); return false; }
         created.push_back({pn.id, pn.type, node});
 
@@ -427,7 +535,10 @@ bool ProcessorGraph::loadFromJson(const std::string& json,
     };
     for (const auto& pc : connections)
     {
-        if (!lookup(pc.from) || (!pc.toOutput && !lookup(pc.to)))
+        NodeBase* from = lookup(pc.from);
+        NodeBase* to = pc.toOutput ? nullptr : lookup(pc.to);
+        if (!from || (!pc.toOutput && !to) ||
+            !canConnect(from, pc.toOutput ? getEndpoint() : to->getNode()))
         {
             destroyCreated();
             return false;
@@ -441,11 +552,13 @@ bool ProcessorGraph::loadFromJson(const std::string& json,
     {
         rn.node->setDestroyHook(nullptr, nullptr);
         ma_node_detach_output_bus(rn.node->getNode(), 0);
-        destroyNode(rn.node, user);
+        if (rn.node != liveInput) destroyNode(rn.node, user);
     }
 
     for (auto& rn : created)
         registerNode(rn.id, rn.typeName, rn.node);
+    if (liveInput && !reused)
+        registerNode(inputType, liveInput);
 
     for (const auto& pc : connections)
     {

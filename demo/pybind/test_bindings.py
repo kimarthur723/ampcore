@@ -35,6 +35,20 @@ class Registry(unittest.TestCase):
         names = [r.type_name for r in self.graph.get_registered_nodes()]
         self.assertEqual(names, ["Fuzz", "Gain"])
 
+    def test_registry_entries_are_snapshots(self):
+        first = self.graph.get_registered_nodes()[0]
+        self.graph.unregister_node(self.fuzz)
+        self.assertEqual((first.id, first.type_name), (self.fid, "Fuzz"))
+        self.assertIs(first.node, self.fuzz)
+
+    def test_bad_connections_raise(self):
+        with self.assertRaises(ValueError):
+            self.graph.connect(self.gain, self.gain)
+        with self.assertRaises(ValueError):
+            self.graph.post_connect(self.gain, ampcore.Gain(self.graph, 2))
+        with self.assertRaises(TypeError):
+            self.graph.post_connect(self.gain, None)
+
     def test_posted_edges_are_serialized(self):
         self.assertTrue(self.graph.post_connect(self.fuzz, self.gain))
         self.assertTrue(self.graph.post_connect_to_output(self.gain))

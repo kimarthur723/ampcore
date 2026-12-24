@@ -10,6 +10,7 @@
 import node_base;
 import processor_graph;
 import source_node;
+import effect_node;
 import delay;
 import meter_node;
 import primitives;
@@ -35,6 +36,20 @@ private:
     float value_;
 };
 
+class CallCounter : public EffectNode
+{
+public:
+    CallCounter(ProcessorGraph& graph) : EffectNode(graph, 1) {}
+
+    void process(float* out, const float* in, unsigned frames) override
+    {
+        ++calls;
+        std::copy(in, in + frames, out);
+    }
+
+    int calls = 0;
+};
+
 std::vector<float> impulseResponse(NodeBase& node, int frames)
 {
     std::vector<float> in(frames, 0.0f), out(frames);
@@ -56,6 +71,40 @@ float peak(const std::vector<float>& v, std::size_t from)
 }
 
 } // namespace
+
+// ── graph ───────────────────────────────────────────────────────────────────
+
+TEST_CASE("a 512-frame block runs each effect once", "[graph]")
+{
+    ProcessorGraph graph(1);
+    Constant src(graph, 1, 1.0f);
+    CallCounter fx(graph);
+    graph.connect(&src, &fx);
+    graph.connectToOutput(&fx);
+
+    std::vector<float> out(512);
+    graph.read(out.data(), 512);
+    REQUIRE(fx.calls == 1);
+}
+
+#if defined(__SSE2__) || defined(__aarch64__)
+TEST_CASE("read flushes denormals and restores the caller's mode", "[graph]")
+{
+    ProcessorGraph graph(1);
+    Constant src(graph, 1, 1e-20f);
+    Gain gain(graph, 1, 1e-20f);
+    graph.connect(&src, &gain);
+    graph.connectToOutput(&gain);
+
+    std::vector<float> out(64, 1.0f);
+    graph.read(out.data(), 64);
+    REQUIRE(peak(out, 0) == 0.0f);
+
+    volatile float tiny = 1e-20f;
+    volatile float product = tiny * tiny;
+    REQUIRE(product != 0.0f);
+}
+#endif
 
 // ── delay ───────────────────────────────────────────────────────────────────
 

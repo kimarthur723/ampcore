@@ -3,11 +3,13 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 import node_base;
 import processor_graph;
 import fuzz;
 import primitives;
+import audio_input_node;
 
 namespace {
 
@@ -16,6 +18,7 @@ NodeBase* factory(const std::string& type, ProcessorGraph& graph, void*)
     if (type == "Fuzz") return new Fuzz(graph, 1);
     if (type == "Gain") return new Gain(graph, 1);
     if (type == "Biquad") return new Biquad(graph, 1, 44100);
+    if (type == "AudioInput") return new AudioInputNode(graph, 1);
     return nullptr;
 }
 
@@ -186,4 +189,102 @@ TEST_CASE("loading fails without side effects on unknown type or pending command
     graph.read(buf, 8);
     REQUIRE_FALSE(graph.hasPendingCommands());
     delete keep;
+}
+
+TEST_CASE("impossible edges are rejected and not recorded", "[registry]")
+{
+    ProcessorGraph graph(2);
+    Gain mono(graph, 1), stereo(graph, 2), next(graph, 2);
+    AudioInputNode source(graph, 2);
+    graph.registerNode("Gain", &mono);
+    graph.registerNode("Gain", &stereo);
+    graph.registerNode("Gain", &next);
+    graph.registerNode("AudioInput", &source);
+    graph.connect(&stereo, &next);
+    std::string before = graph.serializeToJson();
+
+    REQUIRE_THROWS(graph.connect(&mono, &stereo));
+    REQUIRE_THROWS(graph.connect(&stereo, &stereo));
+    REQUIRE_THROWS(graph.connect(&stereo, &source));
+    REQUIRE_THROWS(graph.connectToOutput(&mono));
+    REQUIRE_THROWS(graph.postConnect(&stereo, &mono));
+    REQUIRE_THROWS(graph.postConnectToOutput(&mono));
+    REQUIRE_FALSE(graph.hasPendingCommands());
+    REQUIRE(graph.serializeToJson() == before);
+}
+
+TEST_CASE("every accepted removal is collected", "[registry]")
+{
+    ProcessorGraph graph(1);
+    std::vector<std::unique_ptr<Gain>> nodes;
+    int accepted = 0, collected = 0;
+    float buf[8];
+
+    for (int i = 0; i < 100; ++i)
+    {
+        nodes.push_back(std::make_unique<Gain>(graph, 1));
+        if (graph.postRemove(nodes.back().get())) ++accepted;
+        graph.read(buf, 8);
+    }
+    graph.collectGarbage([&](NodeBase*) { ++collected; });
+    REQUIRE(accepted == 63);
+    REQUIRE(collected == accepted);
+
+    REQUIRE(graph.postRemove(nodes[99].get())); // room again
+    REQUIRE(graph.collectOne() == nullptr);     // not applied yet
+    graph.read(buf, 8);
+    REQUIRE(graph.collectOne() == nodes[99].get());
+}
+
+TEST_CASE("a preset with an impossible edge is rejected", "[preset]")
+{
+    ProcessorGraph graph(1);
+    Fuzz keep(graph, 1);
+    graph.registerNode("Fuzz", &keep);
+    REQUIRE_FALSE(graph.loadFromJson(
+        R"({"nodes":[{"id":1,"type":"Gain"}],"connections":[{"from":1,"to":1}]})", factory, destroy));
+    REQUIRE(graph.findNodeId(&keep) != -1);
+}
+
+TEST_CASE("loading a preset keeps the live audio input", "[preset]")
+{
+    ProcessorGraph graph(1);
+    AudioInputNode input(graph, 1);
+    auto* gain = new Gain(graph, 1);
+    graph.registerNode("AudioInput", &input);
+    graph.registerNode("Gain", gain);
+    graph.connect(&input, gain);
+    graph.connectToOutput(gain);
+    std::string withInput = graph.serializeToJson();
+
+    auto playsInput = [&] {
+        float in[4] = {1.0f, 2.0f, 3.0f, 4.0f}, out[4] = {};
+        input.writeInput(in, 4);
+        graph.read(out, 4);
+        input.clearInput();
+        return out[0] == 1.0f && out[3] == 4.0f;
+    };
+    REQUIRE(playsInput());
+
+    // reused by a preset that has an input
+    REQUIRE(graph.loadFromJson(withInput, factory, destroy));
+    REQUIRE(graph.serializeToJson() == withInput);
+    REQUIRE(playsInput());
+
+    // untouched by a load that fails late
+    REQUIRE_FALSE(graph.loadFromJson(
+        R"({"nodes":[{"id":9,"type":"AudioInput"},{"id":10,"type":"Nope"}],"connections":[]})",
+        factory, destroy));
+    REQUIRE(playsInput());
+
+    // kept, but silent, for a preset without one, then picked up again
+    REQUIRE(graph.loadFromJson(R"({"nodes":[{"id":1,"type":"Gain"}],"connections":[]})", factory, destroy));
+    REQUIRE(graph.findNodeId(&input) != -1);
+    REQUIRE_FALSE(playsInput());
+    REQUIRE(graph.loadFromJson(withInput, factory, destroy));
+    REQUIRE(playsInput());
+
+    const auto nodes = graph.getRegisteredNodes();
+    for (const auto& rn : nodes)
+        if (rn.node != &input) destroy(rn.node, nullptr);
 }

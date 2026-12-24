@@ -1,6 +1,10 @@
 module;
 #define MINIAUDIO_IMPLEMENTATION
+// Largest chunk the graph hands to a node. The default of 480 would split our
+// 512-frame period into 480 + 32 and run every effect twice.
+#define MA_DEFAULT_NODE_CACHE_CAP_IN_FRAMES_PER_BUS 1024
 #include "miniaudio.h"
+#include <atomic>
 #include <stdexcept>
 #include <string>
 
@@ -33,12 +37,14 @@ public:
     void start();
     void stop();
     bool isStarted() const;
-    void setInputNode(AudioInputNode* node); // throws on channel mismatch or playback only
+    // Throws on channel mismatch or playback only; nullptr clears it. Safe while
+    // running, but stop the engine before destroying a node that was the input.
+    void setInputNode(AudioInputNode* node);
 
 private:
     ProcessorGraph& graph_;
     ma_device device_;
-    AudioInputNode* inputNode_ = nullptr;
+    std::atomic<AudioInputNode*> inputNode_{nullptr};
 
     static ma_result openDevice(const ma_device_config& config, ma_device* pDevice);
     static void audioCallback(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount);
@@ -143,7 +149,7 @@ void AudioEngine::setInputNode(AudioInputNode* node)
             "AudioInputNode has " + std::to_string(node->getChannels()) +
             " channels but the capture stream has " + std::to_string(getCaptureChannels()));
     }
-    inputNode_ = node;
+    inputNode_.store(node, std::memory_order_release);
 }
 
 void AudioEngine::start()
@@ -188,15 +194,17 @@ void AudioEngine::processAudio(
     const float* pInput,
     ma_uint32 frameCount)
 {
-    if (inputNode_)
+    AudioInputNode* input = inputNode_.load(std::memory_order_acquire);
+
+    if (input)
     {
-        inputNode_->writeInput(pInput, frameCount);
+        input->writeInput(pInput, frameCount);
     }
 
     graph_.read(pOutput, frameCount);
 
-    if (inputNode_)
+    if (input)
     {
-        inputNode_->clearInput();
+        input->clearInput();
     }
 }

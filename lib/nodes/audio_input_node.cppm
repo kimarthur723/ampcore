@@ -38,7 +38,7 @@ void AudioInputNode::process(float* pOutput, const float* pInput, ma_uint32 fram
 
     if (inputPtr_ != nullptr)
     {
-        // miniaudio pulls effects in chunks of at most 480 frames, so one
+        // miniaudio pulls effects in chunks of limited size, so one
         // device block can arrive here as several calls
         ma_uint32 framesLeft = inputFrameCount_ - inputPos_;
         ma_uint32 framesToCopy = (frameCount < framesLeft) ? frameCount : framesLeft;

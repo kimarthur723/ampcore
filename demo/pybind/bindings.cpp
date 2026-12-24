@@ -79,7 +79,7 @@ PYBIND11_MODULE(ampcore, m)
         .def("unregister_node", py::overload_cast<NodeBase*>(&ProcessorGraph::unregisterNode), py::arg("node").none(false))
         .def("find_node_id", &ProcessorGraph::findNodeId, py::arg("node").none(false))
         .def("get_registered_nodes", &ProcessorGraph::getRegisteredNodes,
-             py::return_value_policy::reference_internal)
+             py::return_value_policy::copy) // entries must survive a change to the registry
         .def("serialize_to_json", &ProcessorGraph::serializeToJson);
 
     // ── AudioEngine ─────────────────────────────────────────────────────────
