@@ -174,10 +174,10 @@ void ToneStack::recalcCoeffs()
 
 void ToneStack::process(float* pOutput, const float* pInput, ma_uint32 frameCount)
 {
-    if (dirty_.load(std::memory_order_acquire)) {
+    // clear the flag before reading the parameters: a change that lands during
+    // the recalculation then triggers another one instead of being lost
+    if (dirty_.exchange(false, std::memory_order_acquire))
         recalcCoeffs();
-        dirty_.store(false, std::memory_order_relaxed);
-    }
 
     const BiquadCoeffs* filters[3] = { &lowShelf_, &peak_, &highShelf_ };
 
