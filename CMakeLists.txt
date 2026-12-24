@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.28)
 project(ampcore VERSION 0.1.0 LANGUAGES CXX)
+
+# an empty build type means -O0, which is no good for the DSP
+if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 find_package(Threads REQUIRED)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
