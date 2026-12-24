@@ -18,9 +18,8 @@ import compressor;
 import reverb;
 import tone_stack;
 import meter_node;
+import cabinet;
 
-// cabinet is not imported: its <complex> include trips a GCC 14 modules bug
-// alongside pybind11's <format> chain
 
 namespace py = pybind11;
 
@@ -141,6 +140,13 @@ PYBIND11_MODULE(ampcore, m)
              py::arg("graph"), py::arg("channels"), py::arg("sample_rate"),
              py::arg("bass") = 5.0f, py::arg("mid") = 5.0f, py::arg("treble") = 5.0f,
              py::keep_alive<1, 2>());
+
+    py::class_<CabinetNode, NodeBase>(m, "CabinetNode")
+        .def(py::init<ProcessorGraph&, ma_uint32, ma_uint32>(),
+             py::arg("graph"), py::arg("channels"), py::arg("max_block_size") = 4096,
+             py::keep_alive<1, 2>())
+        .def("load_ir", &CabinetNode::loadIR, py::arg("path"), py::arg("sample_rate"))
+        .def("set_mix", &CabinetNode::setMix, py::arg("mix"));
 
     py::class_<MeterNode, NodeBase>(m, "MeterNode")
         .def(py::init<ProcessorGraph&, ma_uint32>(),

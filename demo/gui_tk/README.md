@@ -53,7 +53,4 @@ without parameters report a count of zero.
 
 ## Not bound
 
-- `CabinetNode`: importing `cabinet` next to pybind11 trips a GCC 14 modules bug
-  (`failed to load pendings for std::__format::__formatter_int`). It works
-  through the C API.
-- Presets: `serializeToJson` and `loadFromJson`.
+Presets: `serializeToJson` and `loadFromJson`.
