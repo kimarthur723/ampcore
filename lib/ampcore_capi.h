@@ -33,12 +33,18 @@ typedef struct {
    AMPCORE_ERROR_INVALID_ARG (or 0 / no-op where nothing is returned). Graph and
    engine handles are not checked; never pass one where the other is expected.
    Nodes and their graph may be destroyed in either order; stop and destroy an
-   engine before its graph. */
+   engine before its graph.
+   While the engine runs, take a node out with ampcore_graph_post_remove and
+   destroy it once ampcore_graph_collect returns it. Destroying a node that a
+   queued post_* command still names is a use after free. */
 typedef void* AmpcoreNode;
 
 /* ── ProcessorGraph ──────────────────────────────────────────────────────── */
 AmpcoreResult ampcore_graph_create(uint32_t channels, AmpcoreNode* out);
 void      ampcore_graph_destroy(AmpcoreNode graph);
+
+/* Connecting nodes with different channel counts, a node to itself, or anything
+   into an input node gives AMPCORE_ERROR_INVALID_ARG. */
 
 /* Immediate wiring — safe before the engine starts */
 AmpcoreResult ampcore_graph_connect(AmpcoreNode graph, AmpcoreNode from, AmpcoreNode to);
@@ -49,6 +55,20 @@ AmpcoreResult ampcore_graph_post_connect(AmpcoreNode graph, AmpcoreNode from, Am
 AmpcoreResult ampcore_graph_post_connect_to_output(AmpcoreNode graph, AmpcoreNode node);
 AmpcoreResult ampcore_graph_post_disconnect(AmpcoreNode graph, AmpcoreNode node);
 
+/* Live removal: post_remove detaches the node; collect then returns it, one node
+   per call, once the audio thread has let go (NULL if there is none yet).
+   QUEUE_FULL also means that too many removed nodes are waiting for collect. */
+AmpcoreResult ampcore_graph_post_remove(AmpcoreNode graph, AmpcoreNode node);
+AmpcoreNode   ampcore_graph_collect(AmpcoreNode graph);
+
+/* The graph's nodes, except file inputs. type may be NULL; the string is valid
+   until a node is created, removed or destroyed. */
+int           ampcore_graph_get_node_count(AmpcoreNode graph);
+AmpcoreNode   ampcore_graph_get_node(AmpcoreNode graph, int index, const char** type);
+
+/* Works for any node; the typed destroy functions below do the same. */
+void          ampcore_node_destroy(AmpcoreNode node);
+
 /* ── AudioEngine ─────────────────────────────────────────────────────────── */
 AmpcoreResult ampcore_engine_create(AmpcoreNode graph, uint32_t sample_rate, AmpcoreNode* out);
 void      ampcore_engine_destroy(AmpcoreNode engine);
@@ -57,7 +77,9 @@ AmpcoreResult ampcore_engine_stop(AmpcoreNode engine);
 int       ampcore_engine_is_started(AmpcoreNode engine);
 uint32_t  ampcore_engine_get_sample_rate(AmpcoreNode engine);
 /* AMPCORE_ERROR_INVALID_ARG on a channel mismatch, AMPCORE_ERROR_INIT_FAILED if
-   there is no capture device and the engine is running playback only */
+   there is no capture device and the engine is running playback only. NULL clears
+   the input. Safe while running, but stop the engine before destroying a node
+   that was its input. */
 AmpcoreResult ampcore_engine_set_input_node(AmpcoreNode engine, AmpcoreNode input_node);
 
 /* ── AudioInputNode ─────────────────────────────────────────────────────── */
@@ -79,11 +101,14 @@ AmpcoreResult ampcore_fuzz_set_gain(AmpcoreNode node, float gain);
 AmpcoreResult ampcore_fuzz_set_threshold(AmpcoreNode node, float threshold);
 
 /* ── Delay ───────────────────────────────────────────────────────────────── */
+/* The time can be changed up to 2 s, or up to delay_sec if that is longer.
+   Presets restore at most 2 s. */
 AmpcoreResult ampcore_delay_create(AmpcoreNode graph, uint32_t channels, uint32_t sample_rate,
                            float delay_sec, float feedback, float mix,
                            AmpcoreNode* out);
 void      ampcore_delay_destroy(AmpcoreNode node);
 AmpcoreResult ampcore_delay_set_feedback(AmpcoreNode node, float feedback);
+AmpcoreResult ampcore_delay_set_time(AmpcoreNode node, float seconds);
 AmpcoreResult ampcore_delay_set_mix(AmpcoreNode node, float mix);
 
 /* ── Gain ─────────────────────────────────────────────────────────────────── */
@@ -132,6 +157,7 @@ AmpcoreResult ampcore_reverb_set_mix(AmpcoreNode node, float mix);
 AmpcoreResult ampcore_tone_stack_create(AmpcoreNode graph, uint32_t channels, uint32_t sample_rate,
                                 AmpcoreNode* out);
 void      ampcore_tone_stack_destroy(AmpcoreNode node);
+/* 0..10, 5 = flat, 3 dB per step */
 AmpcoreResult ampcore_tone_stack_set_bass(AmpcoreNode node, float value);
 AmpcoreResult ampcore_tone_stack_set_mid(AmpcoreNode node, float value);
 AmpcoreResult ampcore_tone_stack_set_treble(AmpcoreNode node, float value);
@@ -156,7 +182,10 @@ AmpcoreResult ampcore_node_set_parameter_value(AmpcoreNode node, int index, floa
 
 /* ── Presets ─────────────────────────────────────────────────────────────── */
 AmpcoreResult ampcore_preset_save(AmpcoreNode graph, const char* path);
-/* file inputs are not part of presets: their path is not serialized */
+/* File inputs are not part of presets, and a cabinet's impulse response has to be
+   loaded again. Loading destroys all other nodes of the graph and creates new
+   ones, which the caller owns: get them with ampcore_graph_get_node. An audio
+   input is kept, so its handle stays valid and the engine keeps using it. */
 AmpcoreResult ampcore_preset_load(AmpcoreNode graph, const char* path, uint32_t sample_rate);
 
 #ifdef __cplusplus

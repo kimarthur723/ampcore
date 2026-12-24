@@ -46,9 +46,9 @@ int main()
     ampcore_fuzz_set_gain(fuzz, 8.0f);
     ampcore_fuzz_set_threshold(fuzz, 0.7f);
 
-    ampcore_tone_stack_set_bass(tonestack, 0.6f);
-    ampcore_tone_stack_set_mid(tonestack, 0.4f);
-    ampcore_tone_stack_set_treble(tonestack, 0.6f);
+    ampcore_tone_stack_set_bass(tonestack, 6.0f);
+    ampcore_tone_stack_set_mid(tonestack, 4.0f);
+    ampcore_tone_stack_set_treble(tonestack, 6.0f);
 
     ampcore_compressor_set_threshold(comp, -18.0f);
     ampcore_compressor_set_ratio(comp, 4.0f);
@@ -101,9 +101,10 @@ int main()
             fuzz_active = false;
             printf("fuzz off\n");
         } else {
-            // restore fuzz: gate -> fuzz -> tonestack
-            ampcore_graph_post_connect(graph, gate, fuzz);
+            // restore fuzz: gate -> fuzz -> tonestack. The gate goes last: until
+            // then the old path keeps playing, even if a block falls in between
             ampcore_graph_post_connect(graph, fuzz, tonestack);
+            ampcore_graph_post_connect(graph, gate, fuzz);
             fuzz_active = true;
             printf("fuzz on\n");
         }

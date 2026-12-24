@@ -13,3 +13,9 @@ jobs:
       - run: cmake -B build -G Ninja -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: use the installed package
+        run: |
+          cmake --install build --prefix "$PWD/prefix"
+          cmake -S tests/consumer -B consumer -G Ninja -DCMAKE_PREFIX_PATH="$PWD/prefix" -DCMAKE_C_COMPILER=gcc-14
+          cmake --build consumer
+          ./consumer/consumer

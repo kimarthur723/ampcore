@@ -22,9 +22,7 @@ target_sources(ampcore_core PUBLIC FILE_SET CXX_MODULES FILES
   nodes/meter_node.cppm
 )
 set_property(TARGET ampcore_core PROPERTY POSITION_INDEPENDENT_CODE ON)
-# miniaudio is only needed to build the modules, not by installed consumers of the
-# C API, so keep it build-only — otherwise install(EXPORT) demands it be exported too.
-target_link_libraries(ampcore_core PUBLIC $<BUILD_INTERFACE:miniaudio_headers> Threads::Threads)
+target_link_libraries(ampcore_core PUBLIC miniaudio_headers Threads::Threads)
 if(UNIX AND NOT APPLE)
     target_link_libraries(ampcore_core PRIVATE m dl)
 endif()
@@ -34,12 +32,17 @@ target_include_directories(ampcore_capi PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(ampcore_capi PRIVATE ampcore_core)
+if(UNIX AND NOT APPLE)
+    # don't export miniaudio's symbols: they would clash with a host's own copy
+    target_link_options(ampcore_capi PRIVATE "LINKER:--exclude-libs,ALL")
+endif()
 
-install(TARGETS ampcore_core ampcore_capi
+# only the C API is installed; the modules are not a stable interface
+install(TARGETS ampcore_capi
     EXPORT ampcore-targets
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    FILE_SET CXX_MODULES DESTINATION ${CMAKE_INSTALL_LIBDIR}/ampcore/cxxmodules
 )
 install(FILES ampcore_capi.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
@@ -47,7 +50,6 @@ install(EXPORT ampcore-targets
     FILE ampcoreTargets.cmake
     NAMESPACE ampcore::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ampcore
-    CXX_MODULES_DIRECTORY cxxmodules
 )
 
 configure_package_config_file(

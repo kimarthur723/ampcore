@@ -57,6 +57,8 @@ AmpcoreResult ampcore_graph_connect(AmpcoreNode graph, AmpcoreNode from, Ampcore
         static_cast<ProcessorGraph*>(graph)->connect(
             as_node(from), as_node(to));
         return AMPCORE_OK;
+    } catch (const std::invalid_argument&) {
+        return AMPCORE_ERROR_INVALID_ARG;
     } catch (...) {
         return AMPCORE_ERROR_UNKNOWN;
     }
@@ -69,6 +71,8 @@ AmpcoreResult ampcore_graph_connect_to_output(AmpcoreNode graph, AmpcoreNode nod
         static_cast<ProcessorGraph*>(graph)->connectToOutput(
             as_node(node));
         return AMPCORE_OK;
+    } catch (const std::invalid_argument&) {
+        return AMPCORE_ERROR_INVALID_ARG;
     } catch (...) {
         return AMPCORE_ERROR_UNKNOWN;
     }
@@ -81,6 +85,8 @@ AmpcoreResult ampcore_graph_post_connect(AmpcoreNode graph, AmpcoreNode from, Am
         bool ok = static_cast<ProcessorGraph*>(graph)->postConnect(
             as_node(from), as_node(to));
         return ok ? AMPCORE_OK : AMPCORE_ERROR_QUEUE_FULL;
+    } catch (const std::invalid_argument&) {
+        return AMPCORE_ERROR_INVALID_ARG;
     } catch (...) {
         return AMPCORE_ERROR_UNKNOWN;
     }
@@ -93,6 +99,8 @@ AmpcoreResult ampcore_graph_post_connect_to_output(AmpcoreNode graph, AmpcoreNod
         bool ok = static_cast<ProcessorGraph*>(graph)->postConnectToOutput(
             as_node(node));
         return ok ? AMPCORE_OK : AMPCORE_ERROR_QUEUE_FULL;
+    } catch (const std::invalid_argument&) {
+        return AMPCORE_ERROR_INVALID_ARG;
     } catch (...) {
         return AMPCORE_ERROR_UNKNOWN;
     }
@@ -108,6 +116,46 @@ AmpcoreResult ampcore_graph_post_disconnect(AmpcoreNode graph, AmpcoreNode node)
     } catch (...) {
         return AMPCORE_ERROR_UNKNOWN;
     }
+}
+
+AmpcoreResult ampcore_graph_post_remove(AmpcoreNode graph, AmpcoreNode node)
+{
+    if (!graph || !node) return AMPCORE_ERROR_NULL_ARG;
+    try {
+        bool ok = static_cast<ProcessorGraph*>(graph)->postRemove(as_node(node));
+        return ok ? AMPCORE_OK : AMPCORE_ERROR_QUEUE_FULL;
+    } catch (...) {
+        return AMPCORE_ERROR_UNKNOWN;
+    }
+}
+
+AmpcoreNode ampcore_graph_collect(AmpcoreNode graph)
+{
+    if (!graph) return nullptr;
+    return static_cast<ProcessorGraph*>(graph)->collectOne();
+}
+
+int ampcore_graph_get_node_count(AmpcoreNode graph)
+{
+    if (!graph) return 0;
+    return static_cast<int>(static_cast<ProcessorGraph*>(graph)->getRegisteredNodes().size());
+}
+
+AmpcoreNode ampcore_graph_get_node(AmpcoreNode graph, int index, const char** type)
+{
+    if (index < 0 || index >= ampcore_graph_get_node_count(graph)) return nullptr;
+    const auto& rn = static_cast<ProcessorGraph*>(graph)->getRegisteredNodes()[index];
+    if (type) *type = rn.typeName.c_str();
+    return node_handle(rn.node);
+}
+
+void ampcore_node_destroy(AmpcoreNode node)
+{
+    if (!node) return;
+    // Detach first: this waits for the audio thread to finish with the node,
+    // which the destructor would only do after freeing the node's buffers.
+    ma_node_detach_output_bus(as_node(node)->getNode(), 0);
+    delete as_node(node);
 }
 
 /* ── AudioEngine ─────────────────────────────────────────────────────────── */
@@ -165,9 +213,9 @@ uint32_t ampcore_engine_get_sample_rate(AmpcoreNode engine)
 
 AmpcoreResult ampcore_engine_set_input_node(AmpcoreNode engine, AmpcoreNode input_node)
 {
-    if (!engine || !input_node) return AMPCORE_ERROR_NULL_ARG;
-    auto* input = as<AudioInputNode>(input_node);
-    if (!input) return AMPCORE_ERROR_INVALID_ARG;
+    if (!engine) return AMPCORE_ERROR_NULL_ARG;
+    auto* input = input_node ? as<AudioInputNode>(input_node) : nullptr;
+    if (input_node && !input) return AMPCORE_ERROR_INVALID_ARG;
     try {
         static_cast<AudioEngine*>(engine)->setInputNode(input);
         return AMPCORE_OK;
@@ -196,7 +244,7 @@ AmpcoreResult ampcore_audio_input_create(AmpcoreNode graph, uint32_t channels, A
 
 void ampcore_audio_input_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 /* ── FileInputNode ───────────────────────────────────────────────────────── */
@@ -218,7 +266,7 @@ AmpcoreResult ampcore_file_input_create(AmpcoreNode graph, const char* path,
 
 void ampcore_file_input_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 void ampcore_file_input_set_looping(AmpcoreNode node, int loop)
@@ -247,7 +295,7 @@ AmpcoreResult ampcore_fuzz_create(AmpcoreNode graph, uint32_t channels,
 
 void ampcore_fuzz_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_fuzz_set_gain(AmpcoreNode node, float gain)
@@ -290,7 +338,7 @@ AmpcoreResult ampcore_delay_create(AmpcoreNode graph, uint32_t channels, uint32_
 
 void ampcore_delay_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_delay_set_feedback(AmpcoreNode node, float feedback)
@@ -299,6 +347,15 @@ AmpcoreResult ampcore_delay_set_feedback(AmpcoreNode node, float feedback)
     auto* n = as<Delay>(node);
     if (!n) return AMPCORE_ERROR_INVALID_ARG;
     n->setFeedback(feedback);
+    return AMPCORE_OK;
+}
+
+AmpcoreResult ampcore_delay_set_time(AmpcoreNode node, float seconds)
+{
+    if (!node) return AMPCORE_ERROR_NULL_ARG;
+    auto* n = as<Delay>(node);
+    if (!n) return AMPCORE_ERROR_INVALID_ARG;
+    n->setTime(seconds);
     return AMPCORE_OK;
 }
 
@@ -330,7 +387,7 @@ AmpcoreResult ampcore_gain_create(AmpcoreNode graph, uint32_t channels, float ga
 
 void ampcore_gain_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_gain_set_gain(AmpcoreNode node, float gain)
@@ -364,7 +421,7 @@ AmpcoreResult ampcore_biquad_create(AmpcoreNode graph, uint32_t channels, uint32
 
 void ampcore_biquad_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_biquad_set_freq(AmpcoreNode node, float freq)
@@ -423,7 +480,7 @@ AmpcoreResult ampcore_noise_gate_create(AmpcoreNode graph, uint32_t channels, ui
 
 void ampcore_noise_gate_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_noise_gate_set_threshold(AmpcoreNode node, float threshold_db)
@@ -473,7 +530,7 @@ AmpcoreResult ampcore_compressor_create(AmpcoreNode graph, uint32_t channels, ui
 
 void ampcore_compressor_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_compressor_set_threshold(AmpcoreNode node, float threshold_db)
@@ -539,7 +596,7 @@ AmpcoreResult ampcore_reverb_create(AmpcoreNode graph, uint32_t channels, Ampcor
 
 void ampcore_reverb_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_reverb_set_room_size(AmpcoreNode node, float size)
@@ -589,7 +646,7 @@ AmpcoreResult ampcore_tone_stack_create(AmpcoreNode graph, uint32_t channels, ui
 
 void ampcore_tone_stack_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_tone_stack_set_bass(AmpcoreNode node, float value)
@@ -637,7 +694,7 @@ AmpcoreResult ampcore_cabinet_create(AmpcoreNode graph, uint32_t channels, Ampco
 
 void ampcore_cabinet_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 AmpcoreResult ampcore_cabinet_load_ir(AmpcoreNode node, const char* wav_path, uint32_t sample_rate)
@@ -677,7 +734,7 @@ AmpcoreResult ampcore_meter_create(AmpcoreNode graph, uint32_t channels, Ampcore
 
 void ampcore_meter_destroy(AmpcoreNode node)
 {
-    delete as_node(node);
+    ampcore_node_destroy(node);
 }
 
 float ampcore_meter_get_rms(AmpcoreNode node, uint32_t channel)
@@ -749,7 +806,8 @@ AmpcoreResult ampcore_preset_save(AmpcoreNode graph, const char* path)
         std::FILE* f = std::fopen(path, "wb");
         if (!f) return AMPCORE_ERROR_FILE_NOT_FOUND;
         std::size_t written = std::fwrite(json.data(), 1, json.size(), f);
-        bool ok = (written == json.size()) && (std::fclose(f) == 0);
+        bool closed = std::fclose(f) == 0;
+        bool ok = closed && written == json.size();
         return ok ? AMPCORE_OK : AMPCORE_ERROR_UNKNOWN;
     } catch (...) {
         return AMPCORE_ERROR_UNKNOWN;
@@ -782,6 +840,7 @@ static void preset_destroy_node(NodeBase* node, void*)
 AmpcoreResult ampcore_preset_load(AmpcoreNode graph, const char* path, uint32_t sample_rate)
 {
     if (!graph || !path) return AMPCORE_ERROR_NULL_ARG;
+    if (sample_rate == 0) return AMPCORE_ERROR_INVALID_ARG;
     try {
         std::FILE* f = std::fopen(path, "rb");
         if (!f) return AMPCORE_ERROR_FILE_NOT_FOUND;

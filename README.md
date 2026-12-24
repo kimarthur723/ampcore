@@ -95,6 +95,16 @@ ampcore_graph_post_connect(graph, fuzz, delay);
 ampcore_graph_post_disconnect(graph, delay);
 ```
 
+Remove a node while the engine is running, and destroy it once the audio thread has let go:
+
+```c
+ampcore_graph_post_remove(graph, fuzz);
+// later, e.g. on a GUI timer
+AmpcoreNode removed;
+while ((removed = ampcore_graph_collect(graph)))
+    ampcore_node_destroy(removed);
+```
+
 ### Live audio input
 
 ```c
