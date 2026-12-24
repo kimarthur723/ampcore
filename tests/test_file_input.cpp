@@ -4,6 +4,7 @@
 #include "wav.h"
 
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 import processor_graph;
@@ -65,4 +66,27 @@ TEST_CASE("FileInputNode looping an empty file yields silence, not a hang", "[fi
     std::memset(out, 0x7f, sizeof(out));
     node.process(out, nullptr, 16);
     for (float v : out) REQUIRE(v == 0.0f);
+}
+
+TEST_CASE("FileInputNode does not read the file while playing", "[file_input]")
+{
+    std::vector<int16_t> samples(200000);
+    for (std::size_t i = 0; i < samples.size(); ++i) samples[i] = static_cast<int16_t>(i % 30000);
+    auto path = writeWav("ampcore_long.wav", samples);
+
+    ProcessorGraph graph(1);
+    FileInputNode node(graph, path.c_str(), 1, 44100);
+    std::filesystem::resize_file(path, 44);
+
+    std::vector<float> out(samples.size());
+    for (std::size_t pos = 0; pos < out.size(); pos += 500) node.process(&out[pos], nullptr, 500);
+    bool same = true;
+    for (std::size_t i = 0; i < out.size(); ++i) same = same && out[i] == samples[i] / 32768.0f;
+    REQUIRE(same);
+}
+
+TEST_CASE("FileInputNode throws when the file is missing", "[file_input]")
+{
+    ProcessorGraph graph(1);
+    REQUIRE_THROWS(FileInputNode(graph, "/no/such/file.wav", 1, 44100));
 }

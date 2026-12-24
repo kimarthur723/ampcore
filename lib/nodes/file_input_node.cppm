@@ -4,6 +4,8 @@ module;
 #include <string>
 #include <cstring>
 #include <atomic>
+#include <cstdio>
+#include <vector>
 
 export module file_input_node;
 
@@ -25,6 +27,7 @@ public:
     bool isLooping() const { return looping_.load(std::memory_order_relaxed); }
 
 private:
+    std::vector<char> file_; // decoder_ reads from this; the audio thread does no file I/O
     ma_decoder decoder_;
     bool decoderInitialized_;
     std::atomic<bool> looping_{false};
@@ -34,9 +37,18 @@ FileInputNode::FileInputNode(ProcessorGraph& graph, const char* filePath,
                              ma_uint32 channels, ma_uint32 sampleRate)
     : SourceNode(graph, channels), decoderInitialized_(false)
 {
+    std::FILE* f = std::fopen(filePath, "rb");
+    if (!f) throw std::runtime_error("Failed to open audio file");
+    char chunk[65536];
+    while (std::size_t n = std::fread(chunk, 1, sizeof(chunk), f))
+        file_.insert(file_.end(), chunk, chunk + n);
+    bool readOk = std::ferror(f) == 0;
+    std::fclose(f);
+    if (!readOk) throw std::runtime_error("Failed to read audio file");
+
     ma_decoder_config decoderConfig = ma_decoder_config_init(ma_format_f32, channels, sampleRate);
 
-    ma_result result = ma_decoder_init_file(filePath, &decoderConfig, &decoder_);
+    ma_result result = ma_decoder_init_memory(file_.data(), file_.size(), &decoderConfig, &decoder_);
 
     if (result != MA_SUCCESS)
     {
