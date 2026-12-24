@@ -1,5 +1,7 @@
 # ampcore
 
+[![ci](https://github.com/kimarthur723/ampcore/actions/workflows/ci.yml/badge.svg)](https://github.com/kimarthur723/ampcore/actions/workflows/ci.yml)
+
 Real-time signal processing library for building audio effect chains. Nodes can be added, removed, and rewired while audio is running.
 
 ## Features
