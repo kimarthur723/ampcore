@@ -48,6 +48,8 @@ cmake -B build -G Ninja
 cmake --build build
 ```
 
+`demo/` has a C API example and, if pybind11 is installed, a [Tk GUI](demo/gui_tk/README.md).
+
 Install:
 
 ```sh

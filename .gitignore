@@ -9,5 +9,10 @@ main
 # Debug symbols
 *.dSYM
 
+# Compiled pybind11 extension (built into demo/gui_tk/ by its CMakeLists.txt)
+demo/gui_tk/*.so
+__pycache__/
+*.py[cod]
+
 # macOS
 .DS_Store
