@@ -172,7 +172,7 @@ PYBIND11_MODULE(ampcore, m)
 
     py::class_<CabinetNode, NodeBase>(m, "CabinetNode")
         .def(py::init<ProcessorGraph&, ma_uint32, ma_uint32>(),
-             py::arg("graph"), py::arg("channels"), py::arg("max_block_size") = 4096,
+             py::arg("graph"), py::arg("channels"), py::arg("max_block_size") = 1024,
              py::keep_alive<1, 2>())
         .def("load_ir", &CabinetNode::loadIR, py::arg("path"), py::arg("sample_rate"))
         .def("set_mix", &CabinetNode::setMix, py::arg("mix"));

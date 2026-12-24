@@ -22,8 +22,23 @@ struct cpx {
     cpx& operator*=(float s) { re *= s; im *= s; return *this; }
 };
 
+// Twiddles for every stage of an N-point fft, each stage contiguous: the ones for
+// length 2h are at [h, 2h). Computed directly; a running product drifts.
+inline std::vector<cpx> twiddles(std::size_t N)
+{
+    std::vector<cpx> tw(N);
+    for (std::size_t half = 1; half < N; half *= 2)
+        for (std::size_t j = 0; j < half; ++j)
+        {
+            double angle = -M_PI * static_cast<double>(j) / static_cast<double>(half);
+            tw[half + j] = {static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle))};
+        }
+    return tw;
+}
+
 // radix-2 Cooley-Tukey, in place
-inline void fft(std::vector<cpx>& x, bool inverse)
+template<bool Inverse>
+void fft(std::vector<cpx>& x, const std::vector<cpx>& tw)
 {
     std::size_t N = x.size();
     if (N <= 1) return;
@@ -41,27 +56,24 @@ inline void fft(std::vector<cpx>& x, bool inverse)
     }
 
     // Butterfly stages
-    for (std::size_t len = 2; len <= N; len <<= 1)
+    for (std::size_t half = 1; half < N; half *= 2)
     {
-        float angle = (inverse ? 2.0f : -2.0f) *
-                      static_cast<float>(M_PI) / static_cast<float>(len);
-        cpx wlen{std::cos(angle), std::sin(angle)};
-
-        for (std::size_t i = 0; i < N; i += len)
+        const cpx* w = &tw[half];
+        for (std::size_t i = 0; i < N; i += 2 * half)
         {
-            cpx w{1.0f, 0.0f};
-            for (std::size_t j = 0; j < len / 2; ++j)
+            cpx* a = &x[i];
+            cpx* b = &x[i + half];
+            for (std::size_t j = 0; j < half; ++j)
             {
-                cpx u = x[i + j];
-                cpx v = x[i + j + len / 2] * w;
-                x[i + j] = u + v;
-                x[i + j + len / 2] = u - v;
-                w *= wlen;
+                cpx u = a[j];
+                cpx v = b[j] * cpx{w[j].re, Inverse ? -w[j].im : w[j].im};
+                a[j] = u + v;
+                b[j] = u - v;
             }
         }
     }
 
-    if (inverse)
+    if (Inverse)
     {
         float invN = 1.0f / static_cast<float>(N);
         for (auto& val : x)
@@ -82,7 +94,8 @@ inline std::size_t nextPow2(std::size_t v)
 export class CabinetNode : public EffectNode
 {
 public:
-    CabinetNode(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 maxBlockSize = 4096);
+    // maxBlockSize sets the fft size; longer blocks are split
+    CabinetNode(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 maxBlockSize = 1024);
 
     bool loadIR(const char* wavPath, ma_uint32 sampleRate);
 
@@ -115,6 +128,10 @@ public:
     }
 
 private:
+    void convolve(float* pOutput, const float* pInput, std::size_t n, float mix);
+    void overlapAdd(float* pOutput, const float* pInput, std::size_t n, float mix,
+                    ma_uint32 ch, float detail::cpx::* part);
+
     ma_uint32 channels_;
     std::atomic<float> mix_{1.0f};
 
@@ -124,7 +141,8 @@ private:
     bool irLoaded_{false};
     std::size_t fftSize_{0};
     std::size_t irLen_{0};
-    std::size_t maxBlockSize_;
+    ma_uint32 maxBlockSize_;
+    std::vector<detail::cpx> twiddles_;
     std::vector<detail::cpx> irSpectrum_;
     std::vector<detail::cpx> freqBuf_;
     std::vector<std::vector<float>> overlapBuf_;
@@ -133,7 +151,7 @@ private:
 CabinetNode::CabinetNode(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 maxBlockSize)
     : EffectNode(graph, channels)
     , channels_(channels)
-    , maxBlockSize_(maxBlockSize)
+    , maxBlockSize_(maxBlockSize > 0 ? maxBlockSize : 1)
 {
 }
 
@@ -147,7 +165,8 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
     if (result != MA_SUCCESS)
         return false;
 
-    // IRs are capped at 10 s
+    // IRs are capped at 10 s. That is a sanity limit, not a promise: the whole ir
+    // is one fft, so the cost of a block grows with its length.
     constexpr ma_uint64 maxFrames = 480000;
     std::vector<float> irData(maxFrames);
 
@@ -166,7 +185,8 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
     std::vector<detail::cpx> irSpectrum(fftSize, {0.0f, 0.0f});
     for (std::size_t i = 0; i < irLen; ++i)
         irSpectrum[i] = {irData[i], 0.0f};
-    detail::fft(irSpectrum, false);
+    std::vector<detail::cpx> twiddles = detail::twiddles(fftSize);
+    detail::fft<false>(irSpectrum, twiddles);
 
     std::vector<detail::cpx> freqBuf(fftSize);
 
@@ -178,6 +198,7 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
         std::lock_guard<std::mutex> lock(irMutex_);
         irLen_ = irLen;
         fftSize_ = fftSize;
+        twiddles_ = std::move(twiddles);
         irSpectrum_ = std::move(irSpectrum);
         freqBuf_ = std::move(freqBuf);
         overlapBuf_ = std::move(overlapBuf);
@@ -190,40 +211,63 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
 void CabinetNode::process(float* pOutput, const float* pInput,
                            ma_uint32 frameCount)
 {
-    float mix = mix_.load(std::memory_order_relaxed);
-
     // never block or allocate on the audio thread: pass through instead
     std::unique_lock<std::mutex> lock(irMutex_, std::try_to_lock);
-    if (!lock.owns_lock() || !irLoaded_ || frameCount > maxBlockSize_)
+    if (!lock.owns_lock() || !irLoaded_)
     {
         for (ma_uint32 i = 0; i < frameCount * channels_; ++i)
             pOutput[i] = pInput[i];
         return;
     }
 
-    std::size_t n = frameCount;
-    for (ma_uint32 ch = 0; ch < channels_; ++ch)
+    float mix = mix_.load(std::memory_order_relaxed);
+    while (frameCount > 0)
     {
-        auto& ov = overlapBuf_[ch];
+        ma_uint32 n = frameCount < maxBlockSize_ ? frameCount : maxBlockSize_;
+        convolve(pOutput, pInput, n, mix);
+        pOutput += n * channels_;
+        pInput += n * channels_;
+        frameCount -= n;
+    }
+}
 
-        for (std::size_t i = 0; i < fftSize_; ++i)
-            freqBuf_[i] = {i < n ? pInput[i * channels_ + ch] : 0.0f, 0.0f};
-
-        detail::fft(freqBuf_, false);
-        for (std::size_t i = 0; i < fftSize_; ++i)
-            freqBuf_[i] *= irSpectrum_[i];
-        detail::fft(freqBuf_, true);
+// Overlap-add. The ir is real, so one complex fft carries two channels, one in
+// the real part and one in the imaginary part.
+void CabinetNode::convolve(float* pOutput, const float* pInput, std::size_t n, float mix)
+{
+    for (ma_uint32 ch = 0; ch < channels_; ch += 2)
+    {
+        bool pair = ch + 1 < channels_;
 
         for (std::size_t i = 0; i < n; ++i)
-        {
-            float wet = freqBuf_[i].re + ov[i];
-            float dry = pInput[i * channels_ + ch];
-            pOutput[i * channels_ + ch] = dry * (1.0f - mix) + wet * mix;
-        }
+            freqBuf_[i] = {pInput[i * channels_ + ch], pair ? pInput[i * channels_ + ch + 1] : 0.0f};
+        for (std::size_t i = n; i < fftSize_; ++i)
+            freqBuf_[i] = {0.0f, 0.0f};
 
-        for (std::size_t i = 0; i + n < fftSize_; ++i)
-            ov[i] = ov[i + n] + freqBuf_[i + n].re;
-        for (std::size_t i = fftSize_ - n; i < fftSize_; ++i)
-            ov[i] = 0.0f;
+        detail::fft<false>(freqBuf_, twiddles_);
+        for (std::size_t i = 0; i < fftSize_; ++i)
+            freqBuf_[i] *= irSpectrum_[i];
+        detail::fft<true>(freqBuf_, twiddles_);
+
+        overlapAdd(pOutput, pInput, n, mix, ch, &detail::cpx::re);
+        if (pair) overlapAdd(pOutput, pInput, n, mix, ch + 1, &detail::cpx::im);
     }
+}
+
+void CabinetNode::overlapAdd(float* pOutput, const float* pInput, std::size_t n, float mix,
+                             ma_uint32 ch, float detail::cpx::* part)
+{
+    auto& ov = overlapBuf_[ch];
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        float wet = freqBuf_[i].*part + ov[i];
+        float dry = pInput[i * channels_ + ch];
+        pOutput[i * channels_ + ch] = dry * (1.0f - mix) + wet * mix;
+    }
+
+    for (std::size_t i = 0; i + n < fftSize_; ++i)
+        ov[i] = ov[i + n] + freqBuf_[i + n].*part;
+    for (std::size_t i = fftSize_ - n; i < fftSize_; ++i)
+        ov[i] = 0.0f;
 }

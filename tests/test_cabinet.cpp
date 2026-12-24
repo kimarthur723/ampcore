@@ -3,6 +3,8 @@
 
 #include "wav.h"
 
+#include <cmath>
+#include <random>
 #include <vector>
 
 import processor_graph;
@@ -59,16 +61,57 @@ TEST_CASE("Cabinet delayed impulse carries across variable block sizes", "[cabin
     for (int i = 5; i < 24; ++i) REQUIRE(out[i] == Catch::Approx(in[i - 5] * kUnit).margin(1e-5f));
 }
 
-TEST_CASE("Cabinet passes through blocks larger than maxBlockSize", "[cabinet]")
+TEST_CASE("Cabinet splits blocks larger than maxBlockSize", "[cabinet]")
 {
     ProcessorGraph graph(1);
     CabinetNode cab(graph, 1, 8);
-    REQUIRE(cab.loadIR(writeWav("ampcore_ir_unit.wav", {32767}).c_str(), 44100));
+    REQUIRE(cab.loadIR(writeWav("ampcore_ir_late_half.wav", {0, 0, 0, 16384}).c_str(), 44100));
 
-    auto in = ramp(16);
-    std::vector<float> out(16);
-    cab.process(out.data(), in.data(), 16);
-    REQUIRE(out == in);
+    auto in = ramp(20);
+    std::vector<float> out(20);
+    cab.process(out.data(), in.data(), 20);
+    for (int i = 0; i < 20; ++i)
+        REQUIRE(out[i] == Catch::Approx(i < 3 ? 0.0f : 0.5f * in[i - 3]).margin(1e-5f));
+}
+
+TEST_CASE("Cabinet matches direct convolution", "[cabinet]")
+{
+    std::mt19937 rng(1);
+    std::uniform_int_distribution<int> noise(-3000, 3000);
+    std::vector<int16_t> ir(1500);
+    for (std::size_t i = 0; i < ir.size(); ++i)
+        ir[i] = static_cast<int16_t>(noise(rng) * std::exp(-4.0 * i / ir.size()));
+    auto path = writeWav("ampcore_ir_noise.wav", ir);
+
+    for (int channels : {1, 2, 3})
+    {
+        ProcessorGraph graph(channels);
+        CabinetNode cab(graph, channels, 480);
+        REQUIRE(cab.loadIR(path.c_str(), 44100));
+
+        const std::vector<int> blocks = {480, 32, 1, 700, 480, 307};
+        int frames = 0;
+        for (int b : blocks) frames += b;
+
+        std::vector<float> in(frames * channels), out(in.size());
+        for (float& v : in) v = noise(rng) / 6000.0f;
+        for (int pos = 0; int b : blocks)
+        {
+            cab.process(&out[pos * channels], &in[pos * channels], b);
+            pos += b;
+        }
+
+        double worst = 0.0;
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < frames; ++i)
+            {
+                double y = 0.0;
+                for (int k = 0; k <= i && k < static_cast<int>(ir.size()); ++k)
+                    y += in[(i - k) * channels + ch] * (ir[k] / 32768.0);
+                worst = std::max(worst, std::fabs(y - out[i * channels + ch]));
+            }
+        REQUIRE(worst < 1e-5);
+    }
 }
 
 TEST_CASE("Cabinet mix blends dry and wet", "[cabinet]")
