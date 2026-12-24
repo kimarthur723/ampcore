@@ -16,3 +16,7 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# rendered by demo/pedalboard/make_riff.py
+demo/pedalboard/*.wav
+demo/pedalboard/*.tmp
