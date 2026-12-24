@@ -2,7 +2,6 @@ module;
 #include "miniaudio.h"
 #include <atomic>
 #include <cmath>
-#include <complex>
 #include <mutex>
 #include <vector>
 
@@ -14,9 +13,17 @@ import effect_node;
 
 namespace detail {
 
-// Radix-2 Cooley-Tukey FFT (in-place, iterative)
-// inverse=false for forward FFT, inverse=true for IFFT
-inline void fft(std::vector<std::complex<float>>& x, bool inverse)
+struct cpx {
+    float re, im;
+    cpx operator+(cpx o) const { return {re + o.re, im + o.im}; }
+    cpx operator-(cpx o) const { return {re - o.re, im - o.im}; }
+    cpx operator*(cpx o) const { return {re * o.re - im * o.im, re * o.im + im * o.re}; }
+    cpx& operator*=(cpx o) { return *this = *this * o; }
+    cpx& operator*=(float s) { re *= s; im *= s; return *this; }
+};
+
+// radix-2 Cooley-Tukey, in place
+inline void fft(std::vector<cpx>& x, bool inverse)
 {
     std::size_t N = x.size();
     if (N <= 1) return;
@@ -38,15 +45,15 @@ inline void fft(std::vector<std::complex<float>>& x, bool inverse)
     {
         float angle = (inverse ? 2.0f : -2.0f) *
                       static_cast<float>(M_PI) / static_cast<float>(len);
-        std::complex<float> wlen(std::cos(angle), std::sin(angle));
+        cpx wlen{std::cos(angle), std::sin(angle)};
 
         for (std::size_t i = 0; i < N; i += len)
         {
-            std::complex<float> w(1.0f, 0.0f);
+            cpx w{1.0f, 0.0f};
             for (std::size_t j = 0; j < len / 2; ++j)
             {
-                std::complex<float> u = x[i + j];
-                std::complex<float> v = x[i + j + len / 2] * w;
+                cpx u = x[i + j];
+                cpx v = x[i + j + len / 2] * w;
                 x[i + j] = u + v;
                 x[i + j + len / 2] = u - v;
                 w *= wlen;
@@ -75,7 +82,7 @@ inline std::size_t nextPow2(std::size_t v)
 export class CabinetNode : public EffectNode
 {
 public:
-    CabinetNode(ProcessorGraph& graph, ma_uint32 channels);
+    CabinetNode(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 maxBlockSize = 4096);
 
     bool loadIR(const char* wavPath, ma_uint32 sampleRate);
 
@@ -111,27 +118,22 @@ private:
     ma_uint32 channels_;
     std::atomic<float> mix_{1.0f};
 
-    // Mutex to protect IR state between loadIR (main thread) and process (audio thread)
     std::mutex irMutex_;
 
-    // IR state — set by loadIR, read by process
+    // set by loadIR under the mutex, read by process
     bool irLoaded_{false};
     std::size_t fftSize_{0};
     std::size_t irLen_{0};
-    std::vector<float> irTimeDomain_;              // original time-domain IR samples
-    std::vector<std::complex<float>> irSpectrum_;
-
-    // Pre-allocated work buffer for process() — avoids per-call heap allocation
-    std::vector<std::complex<float>> freqBuf_;
-
-    // Overlap-add state (per channel)
-    std::vector<std::vector<float>> overlapBuf_;  // tail from previous block
-    std::size_t blockSize_{0};                     // expected frameCount
+    std::size_t maxBlockSize_;
+    std::vector<detail::cpx> irSpectrum_;
+    std::vector<detail::cpx> freqBuf_;
+    std::vector<std::vector<float>> overlapBuf_;
 };
 
-CabinetNode::CabinetNode(ProcessorGraph& graph, ma_uint32 channels)
+CabinetNode::CabinetNode(ProcessorGraph& graph, ma_uint32 channels, ma_uint32 maxBlockSize)
     : EffectNode(graph, channels)
     , channels_(channels)
+    , maxBlockSize_(maxBlockSize)
 {
 }
 
@@ -145,8 +147,7 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
     if (result != MA_SUCCESS)
         return false;
 
-    // Read the entire IR into a buffer
-    // Assume reasonable IR length (up to 10 seconds)
+    // IRs are capped at 10 s
     constexpr ma_uint64 maxFrames = 480000;
     std::vector<float> irData(maxFrames);
 
@@ -159,32 +160,24 @@ bool CabinetNode::loadIR(const char* wavPath, ma_uint32 sampleRate)
 
     irData.resize(static_cast<std::size_t>(framesRead));
 
-    // Prepare all new state before taking the lock
     std::size_t irLen = irData.size();
-    std::size_t blockSize = 4096;
-    std::size_t fftSize = detail::nextPow2(blockSize + irLen);
+    std::size_t fftSize = detail::nextPow2(maxBlockSize_ + irLen);
 
-    // Pre-compute IR spectrum
-    std::vector<std::complex<float>> irSpectrum(fftSize, {0.0f, 0.0f});
+    std::vector<detail::cpx> irSpectrum(fftSize, {0.0f, 0.0f});
     for (std::size_t i = 0; i < irLen; ++i)
         irSpectrum[i] = {irData[i], 0.0f};
     detail::fft(irSpectrum, false);
 
-    // Pre-allocate work buffer
-    std::vector<std::complex<float>> freqBuf(fftSize);
+    std::vector<detail::cpx> freqBuf(fftSize);
 
-    // Initialize overlap buffers (one per channel)
     std::vector<std::vector<float>> overlapBuf(channels_);
     for (auto& buf : overlapBuf)
         buf.assign(fftSize, 0.0f);
 
-    // Swap all state under the lock
     {
         std::lock_guard<std::mutex> lock(irMutex_);
         irLen_ = irLen;
-        blockSize_ = blockSize;
         fftSize_ = fftSize;
-        irTimeDomain_ = std::move(irData);
         irSpectrum_ = std::move(irSpectrum);
         freqBuf_ = std::move(freqBuf);
         overlapBuf_ = std::move(overlapBuf);
@@ -199,77 +192,38 @@ void CabinetNode::process(float* pOutput, const float* pInput,
 {
     float mix = mix_.load(std::memory_order_relaxed);
 
-    // Try to acquire lock; if loadIR() holds it, pass through to avoid blocking audio thread
+    // never block or allocate on the audio thread: pass through instead
     std::unique_lock<std::mutex> lock(irMutex_, std::try_to_lock);
-    if (!lock.owns_lock() || !irLoaded_)
+    if (!lock.owns_lock() || !irLoaded_ || frameCount > maxBlockSize_)
     {
         for (ma_uint32 i = 0; i < frameCount * channels_; ++i)
             pOutput[i] = pInput[i];
         return;
     }
 
-    // If block size changed, recompute FFT size and IR spectrum from stored time-domain IR
-    if (static_cast<std::size_t>(frameCount) != blockSize_)
-    {
-        blockSize_ = frameCount;
-        std::size_t newFftSize = detail::nextPow2(blockSize_ + irLen_);
-        if (newFftSize != fftSize_)
-        {
-            fftSize_ = newFftSize;
-
-            // Re-FFT from the stored time-domain IR
-            irSpectrum_.assign(fftSize_, {0.0f, 0.0f});
-            for (std::size_t i = 0; i < irLen_; ++i)
-                irSpectrum_[i] = {irTimeDomain_[i], 0.0f};
-            detail::fft(irSpectrum_, false);
-
-            // Resize pre-allocated work buffer
-            freqBuf_.resize(fftSize_);
-
-            for (auto& buf : overlapBuf_)
-                buf.assign(fftSize_, 0.0f);
-        }
-    }
-
-    // Process each channel independently via overlap-add
+    std::size_t n = frameCount;
     for (ma_uint32 ch = 0; ch < channels_; ++ch)
     {
-        // De-interleave input into zero-padded buffer
+        auto& ov = overlapBuf_[ch];
+
         for (std::size_t i = 0; i < fftSize_; ++i)
-            freqBuf_[i] = {0.0f, 0.0f};
+            freqBuf_[i] = {i < n ? pInput[i * channels_ + ch] : 0.0f, 0.0f};
 
-        for (ma_uint32 i = 0; i < frameCount; ++i)
-            freqBuf_[i] = {pInput[i * channels_ + ch], 0.0f};
-
-        // Forward FFT
         detail::fft(freqBuf_, false);
-
-        // Complex multiply with IR spectrum
         for (std::size_t i = 0; i < fftSize_; ++i)
             freqBuf_[i] *= irSpectrum_[i];
-
-        // Inverse FFT
         detail::fft(freqBuf_, true);
 
-        // Add overlap from previous block and write output
-        for (ma_uint32 i = 0; i < frameCount; ++i)
+        for (std::size_t i = 0; i < n; ++i)
         {
-            float wet = freqBuf_[i].real() + overlapBuf_[ch][i];
+            float wet = freqBuf_[i].re + ov[i];
             float dry = pInput[i * channels_ + ch];
             pOutput[i * channels_ + ch] = dry * (1.0f - mix) + wet * mix;
         }
 
-        // Save new overlap tail
-        std::size_t overlapLen = fftSize_ - blockSize_;
-        for (std::size_t i = 0; i < overlapLen; ++i)
-        {
-            if (i + blockSize_ < fftSize_)
-                overlapBuf_[ch][i] = freqBuf_[i + blockSize_].real();
-            else
-                overlapBuf_[ch][i] = 0.0f;
-        }
-        // Zero the rest
-        for (std::size_t i = overlapLen; i < fftSize_; ++i)
-            overlapBuf_[ch][i] = 0.0f;
+        for (std::size_t i = 0; i + n < fftSize_; ++i)
+            ov[i] = ov[i + n] + freqBuf_[i + n].re;
+        for (std::size_t i = fftSize_ - n; i < fftSize_; ++i)
+            ov[i] = 0.0f;
     }
 }

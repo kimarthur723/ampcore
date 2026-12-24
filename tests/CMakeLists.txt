@@ -10,6 +10,7 @@ add_executable(ampcore_tests
   test_fuzz.cpp
   test_file_input.cpp
   test_graph_registry.cpp
+  test_cabinet.cpp
 )
 target_link_libraries(ampcore_tests PRIVATE ampcore_core Catch2::Catch2WithMain)
 
