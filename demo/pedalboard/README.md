@@ -7,15 +7,20 @@ the whole board without stopping the engine.
 ![The pedalboard](../../docs/pedalboard.png)
 
 ```sh
+python3 -m venv .venv && . .venv/bin/activate     # from the repo root
 pip install dearpygui
-cmake -B build -G Ninja && cmake --build build    # from the repo root
+cmake -B build -G Ninja && cmake --build build
 python3 demo/pedalboard/main.py                   # built-in riff
 python3 demo/pedalboard/main.py song.wav          # loop a file instead
 ```
 
-The build also needs pybind11 and the Python headers (on Fedora: `dnf install
-python3-devel pybind11-devel`), and skips the Python module without them. It is
-built for the `python3` on `PATH`; pass `-DPython3_EXECUTABLE=...` for another.
+The build also needs pybind11 and the Python headers, and skips the Python module
+without them. It is built for the `python3` on `PATH`; use a fresh build directory
+after switching to another.
+
+- Fedora: `dnf install python3-devel pybind11-devel`
+- Ubuntu 24.04: `apt install g++-14 ninja-build python3-dev python3-venv
+  pybind11-dev`, and add `-DCMAKE_CXX_COMPILER=g++-14` to the first `cmake` call
 
 The input can be the riff, a file, or the microphone if there is one. Use
 headphones with the microphone, or it will feed back.

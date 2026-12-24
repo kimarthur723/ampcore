@@ -82,7 +82,8 @@ class App:
             self.set_status("")
         except QueueFull:
             self.set_status("Command queue full, retrying...")  # see frame()
-        except ValueError as exc:  # a full board or a bad preset; nothing changed
+        except (ValueError, RuntimeError, OSError) as exc:
+            # a full board, a bad preset or no impulse response; nothing changed
             self.set_status(f"{exc}")
         self.rebuild_strip()
 
@@ -93,7 +94,11 @@ class App:
 
     def add(self):
         type_name = {params.words(t): t for t in NODE_TYPES}[dpg.get_value("palette")]
-        self.edit(self.board.insert, len(self.board.slots), type_name)
+        count = len(self.board.slots)
+        self.edit(self.board.insert, count, type_name)
+        if len(self.board.slots) > count:  # scroll to it, once it has been laid out
+            dpg.set_frame_callback(dpg.get_frame_count() + 2, lambda: dpg.set_x_scroll(
+                "scroller", dpg.get_x_scroll_max("scroller")))
 
     def set_on(self, sender, on, index):
         self.edit(self.board.bypass, index, not on)
@@ -426,6 +431,8 @@ def main():
         app = App(audio_file)
     except RuntimeError as exc:
         sys.exit(f"{exc}: {audio_file}" if audio_file else str(exc))
+    except OSError as exc:  # the riff could not be written
+        sys.exit(str(exc))
     app.run()
 
 

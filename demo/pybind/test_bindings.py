@@ -10,8 +10,11 @@ import ampcore
 SR = 44100
 
 
+TMP = tempfile.TemporaryDirectory()
+
+
 def write_wav(samples):
-    path = os.path.join(tempfile.gettempdir(), "ampcore_py_test.wav")
+    path = os.path.join(TMP.name, "test.wav")
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -41,6 +44,10 @@ class Registry(unittest.TestCase):
         self.assertEqual((first.id, first.type_name), (self.fid, "Fuzz"))
         self.assertIs(first.node, self.fuzz)
 
+    def test_a_node_is_registered_once(self):
+        with self.assertRaises(ValueError):
+            self.graph.register_node("Again", self.fuzz)
+
     def test_bad_connections_raise(self):
         with self.assertRaises(ValueError):
             self.graph.connect(self.gain, self.gain)
@@ -68,6 +75,13 @@ class Registry(unittest.TestCase):
         self.assertEqual(self.graph.collect_garbage(), [])
         self.graph.read(16)
         self.assertEqual(self.graph.collect_garbage(), [self.fuzz])
+
+
+class Engine(unittest.TestCase):
+    def test_has_what_the_pedalboard_uses(self):
+        # constructing one needs an audio device
+        for name in ("start", "stop", "is_started", "get_sample_rate", "get_capture_channels", "set_input_node"):
+            self.assertTrue(callable(getattr(ampcore.AudioEngine, name)))
 
 
 class OfflineRender(unittest.TestCase):

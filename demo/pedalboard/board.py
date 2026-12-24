@@ -92,8 +92,20 @@ class Board:
         self._rewire(old)
 
     def bypass(self, index, on=True):
+        slot = self.slots[index]
+        if slot.bypassed == on:
+            return
         old = self.chain()
-        self.slots[index].bypassed = on
+        if not on:
+            # Nothing runs a bypassed node, so a delay or reverb still holds what
+            # it heard before. Start afresh instead of playing that back.
+            fresh = self._create(slot.type_name)
+            for p in range(fresh.get_parameter_count()):
+                fresh.set_parameter_value(p, slot.node.get_parameter_value(p))
+            self.graph.register_node(slot.type_name, fresh)
+            self._detaching.append(slot.node)
+            slot.node = fresh
+        slot.bypassed = on
         self._rewire(old)
 
     def set_source(self, node, discard=None):

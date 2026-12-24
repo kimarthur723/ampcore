@@ -130,6 +130,28 @@ class BoardTest(unittest.TestCase):
     def pedals(self):
         return [(s.type_name, s.bypassed) for s in self.board.slots]
 
+    def test_a_pedal_switched_back_on_does_not_replay_old_sound(self):
+        self.graph.connect_to_output(self.sink)
+        for name in ("Delay", "Reverb"):
+            with self.subTest(pedal=name):
+                self.setUp()
+                self.graph.connect_to_output(self.sink)
+                pedal = self.board.insert(0, name)
+                pedal.node.set_parameter_value(1, 0.8)
+                riff = ampcore.FileInputNode(self.graph, str(ensure()), 1, SR)
+                self.graph.connect(riff, self.src)
+                self.graph.read(SR)
+                self.assertGreater(max(map(abs, self.graph.read(2048))), 0.01)
+                self.board.bypass(0)
+                self.board.set_source(ampcore.Gain(self.graph, 1))  # silence
+                self.silence = self.board.source
+                self.graph.read(2048)
+                self.board.bypass(0, False)
+                self.assertEqual(max(map(abs, self.graph.read(SR))), 0.0)
+                self.assertAlmostEqual(pedal.node.get_parameter_value(1), 0.8, places=6)
+                self.board.collect()
+                self.assertEqual(self.board._removed, [])
+
     def test_preset_round_trip(self):
         for i, name in enumerate(("Fuzz", "Delay", "Biquad", "Cabinet", "Meter")):
             self.board.insert(i, name)
