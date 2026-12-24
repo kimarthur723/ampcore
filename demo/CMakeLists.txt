@@ -17,3 +17,4 @@ find_package(Python3 COMPONENTS Interpreter Development QUIET)
 find_package(pybind11 CONFIG QUIET)
 
 add_subdirectory(pybind)
+add_subdirectory(pedalboard)
